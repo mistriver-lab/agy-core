@@ -8,8 +8,8 @@ import pytest
 import tempfile
 import shutil
 from pathlib import Path
-import docx
-import fitz
+docx = pytest.importorskip("docx")
+fitz = pytest.importorskip("fitz")
 from agy_builder.doc_inspector import DocInspector
 import agy
 

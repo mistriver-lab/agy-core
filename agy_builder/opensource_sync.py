@@ -72,6 +72,9 @@ PUBLIC_WORKFLOW_FILES: tuple[str, ...] = (
 PUBLIC_SCRIPT_FILES: tuple[str, ...] = (
     "scripts/post_turn_audit.py",
     "scripts/security_interceptor.py",
+    "scripts/install_git_hooks.py",
+    "scripts/network_radar.py",
+    "scripts/test_watcher_daemon.py",
 )
 
 PUBLIC_AGENT_SUBDIRS: tuple[str, ...] = (
@@ -204,6 +207,8 @@ class OpenSourceExporter:
         for tpl_id in PRIVATE_TEMPLATE_IDS:
             if tpl_id in text:
                 return False, f"uses_private_template:{tpl_id}"
+        if "from tools." in text or "import tools." in text:
+            return False, "imports_unexported_tools"
         leak = cls._has_leak(text, forbidden_tokens)
         if leak:
             return False, leak

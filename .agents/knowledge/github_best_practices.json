@@ -1,0 +1,183 @@
+[
+  {
+    "repo_name": "geekan/MetaGPT",
+    "category": "多智能体协同流水线 (SOP)",
+    "primitive_id": "orchestration",
+    "stars": 46500,
+    "core_gems": [
+      "将人类软件公司的 SOP (标准作业程序) 固化为智能体状态机流转",
+      "严格依赖结构化 PRD、系统架构图与任务拆解工件 (Artifacts) 逐级传递",
+      "发布-订阅 (Pub-Sub) 消息总线解耦多角色协同通信"
+    ],
+    "pitfalls_avoided": [
+      "避免单智能体端到端生成时出现的指令遗忘与注意力漂移",
+      "避免无状态自由闲聊导致的 Token 严重浪费"
+    ],
+    "recommended_for": [
+      "universal-agent-starter",
+      "five-stage-pipeline"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "princeton-nlp/SWE-agent",
+    "category": "终端自愈与 ACI 界面 (Autonomous SWE)",
+    "primitive_id": "execution_aci",
+    "stars": 14500,
+    "core_gems": [
+      "专门面向 LLM 设计的 Agent-Computer Interface (ACI) 终端命令与返回裁剪",
+      "基于文件行号切片查看与精准局部替换 (避免重写全量代码引发语法灾难)",
+      "实时将终端报错/测试失败信息反向注入上下文，形成自愈反馈闭环"
+    ],
+    "pitfalls_avoided": [
+      "避免重写整个大文件造成上下文爆仓或漏掉已有方法",
+      "避免盲目重复执行同一失败命令导致的无限死循环"
+    ],
+    "recommended_for": [
+      "terminal-bench",
+      "auto-repair-engine"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "Aider-AI/aider",
+    "category": "工作区原生浸入与 Diff 补丁 (In-Repo Native)",
+    "primitive_id": "in_repo_native",
+    "stars": 26000,
+    "core_gems": [
+      "基于 Tree-sitter 提取代码库拓扑地图 (Repo Map)，以极高压缩比塞入上下文",
+      "高鲁棒性统一 Diff 补丁语法，毫秒级应用局部变更",
+      "自动 Git 变更快照与 Commit 追踪，随时支持原子级回滚"
+    ],
+    "pitfalls_avoided": [
+      "避免无脑将全仓库文件灌入 Prompt 导致几轮就消耗几十万 Token",
+      "避免修改代码时误删未修改函数的实现细节"
+    ],
+    "recommended_for": [
+      "agent-workspace",
+      "diff-manager"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "All-Hands-AI/OpenHands",
+    "category": "沙盒安全与事件驱动开发 (Sandbox Execution)",
+    "primitive_id": "execution_aci",
+    "stars": 41000,
+    "core_gems": [
+      "基于事件流 (Event-stream) 的观察-思考-行动 (Observe-Think-Act) 状态机",
+      "宿主环境与命令执行的沙盒化安全隔离及危险命令预拦截",
+      "结合终端反馈与多模态快照进行多轮验证"
+    ],
+    "pitfalls_avoided": [
+      "避免 LLM 误执行 rm -rf / DROP TABLE 等破坏性致命指令",
+      "避免异步执行状态不同步引发的脏状态残留"
+    ],
+    "recommended_for": [
+      "secure-sandbox",
+      "autonomous-coder"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "microsoft/LLMLingua",
+    "category": "Token 熔断与长上下文压缩防御 (Cost Guard)",
+    "primitive_id": "token_guard_context",
+    "stars": 6500,
+    "core_gems": [
+      "双层感知压缩算法，在保留 90%+ 语义的前提下削减 50%-80% Token 消耗",
+      "脚本离线数据清洗替代肉眼全文本遍历",
+      "多轮对话历史阶梯警报与高水位主动熔断换窗机制"
+    ],
+    "pitfalls_avoided": [
+      "彻底遏制长程会话 O(N^2) 底层上下文几何膨胀",
+      "避免模型在超长无用历史中产生‘迷失在中间 (Lost in the Middle)’的幻觉"
+    ],
+    "recommended_for": [
+      "token-guard",
+      "long-context-agent"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "langchain-ai/langgraph",
+    "category": "确定性有向状态图与人在回路 (StateGraph)",
+    "primitive_id": "orchestration",
+    "stars": 19000,
+    "core_gems": [
+      "以有向状态图 (StateGraph) 严格控制智能体路由、循环重试与收敛条件",
+      "人在回路 (Human-in-the-loop) 动态暂停与工件交互确认点",
+      "完整的状态持久化检查点 (Checkpointer) 支持执行时间旅行回放"
+    ],
+    "pitfalls_avoided": [
+      "避免不可控的纯自主 Agent 陷入逻辑游荡死循环",
+      "避免关键重大决策未经人类确认擅自执行"
+    ],
+    "recommended_for": [
+      "agentic-workflow",
+      "human-in-the-loop"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "modelcontextprotocol/servers",
+    "category": "MCP 工具集成与网关协议 (Tooling Protocol)",
+    "primitive_id": "tools_protocols",
+    "stars": 18000,
+    "core_gems": [
+      "统一遵循 JSON-RPC 2.0 协议暴露受控的工具集与资源",
+      "使用 Stdio 与 SSE 两种通信管道实现客户端与外部工具解耦",
+      "严格的沙箱与受限文件系统路径边界控制"
+    ],
+    "pitfalls_avoided": [
+      "避免为每个新工具重复造不同的 API 轮子",
+      "避免工具执行逻辑与主控逻辑强耦合导致系统崩溃"
+    ],
+    "recommended_for": [
+      "universal-agent-starter",
+      "mcp-tools"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "tiangolo/fastapi",
+    "category": "现代异步后端架构 (Backend API)",
+    "primitive_id": "web_api",
+    "stars": 82000,
+    "core_gems": [
+      "采用 Lifespan Context Manager 管理应用生命周期与资源释放",
+      "使用 Pydantic v2 BaseModel 实现强类型入参出参校验与自动 OpenAPI 文档生成",
+      "依赖注入系统 (Depends) 降低模块间耦合度"
+    ],
+    "pitfalls_avoided": [
+      "避免无类型标注造成的隐式类型转换运行时异常",
+      "避免全局变量污染和未释放的连接池泄露"
+    ],
+    "recommended_for": [
+      "fullstack-web",
+      "api-designer"
+    ],
+    "learned_at": "2026-09-01"
+  },
+  {
+    "repo_name": "INK-Q/agy-fast",
+    "category": "Antigravity 低延迟与上下文卫生治理 (Latency & Context Hygiene)",
+    "primitive_id": "token_guard_context",
+    "stars": null,
+    "core_gems": [
+      "多语言符号行号大纲先行 + 本地白名单 read_file 精准切片，避免大文件盲读膨胀上下文",
+      "长程会话隔离多模态截图至子代理，规避 KV-Cache 引发的 3~7 倍 TTFT 悬崖",
+      "控制相邻轮次间隔 <60 秒保鲜 Prompt Cache，减少单工具碎片轮次降低 TTFT 固定税"
+    ],
+    "pitfalls_avoided": [
+      "避免在 >180k 上下文中直接连读多张截图造成每轮首字等待暴增至 40~97 秒",
+      "避免盲目整文件读取导致上下文体积膨胀与缓存频繁失效"
+    ],
+    "recommended_for": [
+      "token-guard",
+      "doc-inspector",
+      "session-prober"
+    ],
+    "learned_at": "2026-11-20"
+  }
+]
