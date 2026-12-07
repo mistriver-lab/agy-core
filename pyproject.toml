@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agy-core"
+version = "0.1.0"
+description = "Cross-platform runtime guardrails, lifecycle hooks, file locks, snapshots, and enclave bus substrate for agentic coding workflows."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["agentic-ai", "guardrails", "lifecycle-hooks", "circuit-breaker", "antigravity"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0.0"]
+
+[project.scripts]
+agy-gatekeeper = "agy_builder.gatekeeper:main"
+agy-builder = "agy_builder.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agy*", "agy_builder*", "agy_os*"]

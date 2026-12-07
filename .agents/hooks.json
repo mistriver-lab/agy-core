@@ -1,0 +1,27 @@
+{
+  "safety-gate": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./scripts/security_interceptor.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "qa-gatekeeper": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ./scripts/post_turn_audit.py",
+        "timeout": 30
+      }
+    ]
+  }
+}

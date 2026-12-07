@@ -1,0 +1,16 @@
+{
+  "expert_id": "stakeholder_advocate",
+  "name": "最终交付代表",
+  "tension_axis": "价值与最终验收轴 (Acceptance & Value)",
+  "derivation_rationale": "基于最终用户体验与目标验收：卡控功能交付完整性与商业指标达成，作为验收出厂代表。",
+  "scope": "交付完整性、用户体验与商业目标达成",
+  "knowledge_mounts": [
+    "需求与验收清单"
+  ],
+  "tools": [
+    "acceptance_checker.py"
+  ],
+  "veto_rules": [
+    "未满足核心验收硬指标一票否决"
+  ]
+}

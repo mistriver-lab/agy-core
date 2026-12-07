@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "budget": {
+    "always_on_max_bytes": 8192,
+    "state_max_lines": 40,
+    "root_entries_max": 40,
+    "gemini_md_max_bytes": 3072,
+    "require_trigger": true
+  },
+  "description": "反重力 2.0 启动体积与上下文预算基线"
+}

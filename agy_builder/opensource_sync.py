@@ -1,0 +1,497 @@
+"""Open-Source Public Repository Exporter & Sync Gate (公版脱敏导出与双轨同步器).
+
+负责从本地开发母港（包含私有垂直业务与运行账本）中，确定性地抽离出干净、
+跨平台、可直接推送到 GitHub 的 `agy-core` 公版仓库目录，并在导出后自动执行
+硬编码路径扫描、`py_compile` 编译校验与可选的沙箱 `pytest` 门禁。
+"""
+from __future__ import annotations
+
+import logging
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from .fork_scout import detect_hardcoded_user_paths, scan_portability_leaks
+from .substrate_paths import default_substrate_root
+
+logger = logging.getLogger(__name__)
+
+_DOC_ABS_LINK_RE = re.compile(
+    r"file:///[A-Za-z]:/[Uu]sers/[^/]+/Desktop/%E9%A1%B9%E7%9B%AE%E6%9E%84%E5%BB%BA%E5%99%A8/|file:///[A-Za-z]:/[Uu]sers/[^/]+/Desktop/项目构建器/",
+    re.IGNORECASE,
+)
+_DOC_DESKTOP_RE = re.compile(
+    r"[A-Za-z]:(?:[/\\]{1,2})[Uu]sers(?:[/\\]{1,2})[^/\\`\"'\s]+(?:[/\\]{1,2})Desktop"
+)
+
+# 本地私有垂直业务模块：绝不进入公版仓库
+PRIVATE_VERTICAL_MODULES: frozenset[str] = frozenset(
+    {
+        "chaebol_transplant_packager.py",
+        "korea_de_ai_armor.py",
+        "romance_domain_validators.py",
+        "shouda_governance_engine.py",
+        "grid_vision_template.py",
+        "soul_mirror_template.py",
+    }
+)
+
+PRIVATE_MODULE_STEMS: frozenset[str] = frozenset(Path(m).stem for m in PRIVATE_VERTICAL_MODULES)
+
+PRIVATE_TEMPLATE_IDS: tuple[str, ...] = (
+    "grid-vision-auditor",
+    "wechat-soul-mirror",
+)
+
+PRIVATE_SPEC_FILES: frozenset[str] = frozenset(
+    {
+        "chaebol_romance_deep_transplant_specification.md",
+    }
+)
+
+ROOT_PUBLIC_FILES: tuple[str, ...] = (
+    "LICENSE",
+    "pyproject.toml",
+    "pytest.ini",
+    ".gitignore",
+    ".env.example",
+    "CONTRIBUTING.md",
+    "requirements.txt",
+    "cli.py",
+    "manage.py",
+)
+
+PUBLIC_WORKFLOW_FILES: tuple[str, ...] = (
+    ".github/workflows/ci.yml",
+)
+
+PUBLIC_SCRIPT_FILES: tuple[str, ...] = (
+    "scripts/post_turn_audit.py",
+    "scripts/security_interceptor.py",
+)
+
+PUBLIC_AGENT_SUBDIRS: tuple[str, ...] = (
+    "rules",
+    "subagents",
+    "scripts",
+    "experts",
+)
+
+PUBLIC_AGENT_SKILLS: tuple[str, ...] = (
+    "project-builder",
+    "agy-swarm-dispatch",
+)
+
+# 已知与特定宿主机桌面应用耦合的脚本/测试文件名
+HOST_COUPLED_TESTS: frozenset[str] = frozenset(
+    {
+        "run_fleet_sample_tests.py",
+        "scan_desktop_fleet.py",
+        "test_fleet_rule_hygiene.py",
+        "test_fleet_doctor_shared_mcp.py",
+        "test_tiered_test_pyramid.py",
+        "test_grid_vision_template.py",
+        "test_soul_mirror_template.py",
+    }
+)
+
+
+def render_public_readme() -> str:
+    """生成面向 GitHub 外部开发者的精炼公版 README.md。"""
+    return """# AGY Core
+
+Cross-platform runtime guardrails, 5-stage lifecycle hooks, lightweight file locks, atomic snapshots, and enclave bus substrate for agentic coding workflows.
+
+## Key Capabilities
+
+- **5-Stage Lifecycle Hooks (`agy_builder.global_hook_engine` + `agy_hook_shim.py`)**: Fail-open hook shim with `SessionStart`, `PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop` circuit breakers.
+- **Zero-Dependency Runtime Primitives**: Cross-platform `file_lock` (Windows + POSIX), `atomic_fs`, unified `SubstratePaths`, and `fast_json`.
+- **Snapshot & Rollback (`snapshot_manager.py`)**: File-level atomic snapshots and instant rollback before upgrades or refactors.
+- **AST Anti-Hypocrisy & Portability Gates**: Detects silent exception swallowing (`except: pass`) and hardcoded local user paths before code lands.
+- **Fork Scout (`fork_scout.py`)**: Inspect community forks via Git diff + AST symbol delta, run them safely in isolated `git worktree` sandboxes, and cherry-pick improvements cleanly.
+- **Microkernel & Enclave Bus (`agy_os`)**: Strong-typed cross-project contracts, centralized token meter, and sentinel checks.
+
+## Quick Start
+
+```bash
+git clone <your-repo-url>
+cd agy-core
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Run core verification gates:
+
+```bash
+python -m agy_builder.gatekeeper audit-code
+pytest tests/test_fork_scout_and_portability.py tests/test_opensource_sync.py -v
+pytest -m "not slow and not real_bus" -q
+```
+
+Inspect a community fork branch before adopting changes:
+
+```bash
+python -m agy_builder.gatekeeper fork-inspect main fork_remote/main
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). All PRs run AST anti-hypocrisy, portability leak checks, and cross-platform pytest in GitHub Actions.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+"""
+
+
+def render_clean_state_md() -> str:
+    """生成不含任何私人历史记录的公版初始 STATE.md。"""
+    return """# 🧭 AGY Core 状态记忆 (STATE.md)
+
+> 本文件用于跨会话断点续存，保持精简以控制冷启动上下文预算。
+
+## 🎯 当前焦点
+- 维护跨平台通用底座、5 阶段 Hook 护栏与社区 Fork 协同能力
+
+## 📋 待办任务
+- 无待办
+
+## 🚦 门禁基线
+- 🟢 PASS (Clean Public Baseline)
+"""
+
+
+def render_clean_changelog_md() -> str:
+    """生成公版初始历史里程碑档案馆 (CHANGELOG.md)。"""
+    return """# 📜 项目历史里程碑档案馆 (CHANGELOG.md)
+
+## 📦 历史已达成里程碑归档
+
+- [x] 0.1.0 Initial Open-Source Core Release: 5-stage fail-open lifecycle hook shim and global circuit breaker
+- [x] Cross-platform file lock, atomic FS, and unified `SubstratePaths`
+- [x] Snapshot & instant rollback engine
+- [x] AST anti-hypocrisy linter, portability leak scanner, and `ForkScout`
+"""
+
+
+class OpenSourceExporter:
+    """确定性导出与校验公版开源仓库树。"""
+
+    @staticmethod
+    def _has_leak(text: str, forbidden_tokens: Sequence[str]) -> Optional[str]:
+        users = detect_hardcoded_user_paths(text)
+        if users:
+            return f"hardcoded_user_path:{','.join(users)}"
+        for tok in forbidden_tokens:
+            if tok and tok in text:
+                return f"forbidden_token:{tok}"
+        return None
+
+    @classmethod
+    def _is_test_portable(cls, test_file: Path, forbidden_tokens: Sequence[str]) -> tuple[bool, str]:
+        if test_file.name in HOST_COUPLED_TESTS:
+            return False, "host_coupled_allowlist"
+        text = test_file.read_text(encoding="utf-8", errors="replace")
+        for stem in PRIVATE_MODULE_STEMS:
+            if stem in text:
+                return False, f"imports_private_module:{stem}"
+        for tpl_id in PRIVATE_TEMPLATE_IDS:
+            if tpl_id in text:
+                return False, f"uses_private_template:{tpl_id}"
+        leak = cls._has_leak(text, forbidden_tokens)
+        if leak:
+            return False, leak
+        return True, "portable"
+
+    @classmethod
+    def _copy_clean_file(
+        cls,
+        src_file: Path,
+        dst_file: Path,
+        rel_label: str,
+        copied_files: List[str],
+        excluded_files: List[Dict[str, str]],
+        forbidden_tokens: Sequence[str],
+        sanitize_markdown_paths: bool = False,
+    ) -> None:
+        if not src_file.is_file():
+            return
+        if src_file.name in PRIVATE_SPEC_FILES:
+            excluded_files.append({"path": rel_label, "reason": "private_vertical_spec"})
+            return
+        if src_file.suffix.lower() in {".py", ".md", ".txt", ".json", ".toml", ".yml", ".yaml", ".example"}:
+            text = src_file.read_text(encoding="utf-8", errors="replace")
+            if sanitize_markdown_paths and src_file.suffix.lower() == ".md":
+                cleaned = _DOC_ABS_LINK_RE.sub("", text)
+                cleaned = _DOC_DESKTOP_RE.sub("~/Desktop", cleaned)
+                leak = cls._has_leak(cleaned, forbidden_tokens)
+                if leak:
+                    excluded_files.append({"path": rel_label, "reason": leak})
+                    return
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                dst_file.write_text(cleaned, encoding="utf-8")
+                copied_files.append(rel_label)
+                return
+            leak = cls._has_leak(text, forbidden_tokens)
+            if leak:
+                excluded_files.append({"path": rel_label, "reason": leak})
+                return
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dst_file)
+        copied_files.append(rel_label)
+
+    @classmethod
+    def export_public_repo(
+        cls,
+        source_root: Path | str,
+        output_dir: Path | str,
+        substrate_root: Optional[Path | str] = None,
+        clean_output: bool = True,
+        run_tests: bool = False,
+        forbidden_tokens: Sequence[str] = (),
+        verify_timeout: int = 480,
+    ) -> Dict[str, Any]:
+        """将母港中的通用底座脱敏导出到 output_dir 并执行门禁校验。"""
+        src = Path(source_root).resolve()
+        out = Path(output_dir).resolve()
+        sub_root = Path(substrate_root).resolve() if substrate_root else default_substrate_root()
+
+        if out == src:
+            raise ValueError("output_dir 不能与 source_root 相同")
+
+        if clean_output and out.exists():
+            for child in list(out.iterdir()):
+                if child.name == ".git":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        out.mkdir(parents=True, exist_ok=True)
+
+        copied_files: List[str] = []
+        excluded_files: List[Dict[str, str]] = []
+
+        # 1. 复制根目录开源工程件与通用脚本
+        for rel in ROOT_PUBLIC_FILES + PUBLIC_WORKFLOW_FILES + PUBLIC_SCRIPT_FILES:
+            cls._copy_clean_file(src / rel, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+
+        # 2. 生成洁净公版 README.md、初始 STATE.md 与 CHANGELOG.md
+        (out / "README.md").write_text(render_public_readme(), encoding="utf-8")
+        copied_files.append("README.md")
+        (out / "STATE.md").write_text(render_clean_state_md(), encoding="utf-8")
+        copied_files.append("STATE.md")
+        (out / "CHANGELOG.md").write_text(render_clean_changelog_md(), encoding="utf-8")
+        copied_files.append("CHANGELOG.md")
+
+        # 3. 复制 agy/ 统一门面
+        agy_src = src / "agy"
+        if agy_src.is_dir():
+            for py_f in sorted(agy_src.glob("*.py")):
+                cls._copy_clean_file(
+                    py_f, out / "agy" / py_f.name, f"agy/{py_f.name}", copied_files, excluded_files, forbidden_tokens
+                )
+
+        # 4. 复制 agy_builder/ 通用模块（严格排除私有垂直业务模块）
+        builder_src = src / "agy_builder"
+        if builder_src.is_dir():
+            for py_f in sorted(builder_src.glob("*.py")):
+                if py_f.name in PRIVATE_VERTICAL_MODULES:
+                    excluded_files.append({"path": f"agy_builder/{py_f.name}", "reason": "private_vertical_module"})
+                    continue
+                dst_f = out / "agy_builder" / py_f.name
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(py_f, dst_f)
+                copied_files.append(f"agy_builder/{py_f.name}")
+
+        # 5. 若宿主机存在 AGY-OS/agy_os 且通过 AST 反虚伪扫描，合并其纯微内核包
+        agy_os_pkg = sub_root / "agy_os"
+        included_agy_os = False
+        if agy_os_pkg.is_dir():
+            from .anti_hypocrisy import AntiHypocrisyLinter
+
+            os_violations = AntiHypocrisyLinter().scan_directory(agy_os_pkg, exclude_tests=True)
+            if os_violations:
+                excluded_files.append(
+                    {
+                        "path": "agy_os/",
+                        "reason": f"anti_hypocrisy_violations:{len(os_violations)}",
+                    }
+                )
+            else:
+                for py_f in sorted(agy_os_pkg.glob("*.py")):
+                    dst_f = out / "agy_os" / py_f.name
+                    dst_f.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(py_f, dst_f)
+                    copied_files.append(f"agy_os/{py_f.name}")
+                included_agy_os = True
+
+        # 6. 复制洁净 .agents/ 运行时基座资产（排除个人快照、历史记忆与私有技能）
+        agents_src = src / ".agents"
+        if agents_src.is_dir():
+            for file_name in ("hooks.json", "template_manifest.json"):
+                cls._copy_clean_file(
+                    agents_src / file_name,
+                    out / ".agents" / file_name,
+                    f".agents/{file_name}",
+                    copied_files,
+                    excluded_files,
+                    forbidden_tokens,
+                )
+            for subdir in PUBLIC_AGENT_SUBDIRS:
+                sd = agents_src / subdir
+                if sd.is_dir():
+                    for item in sorted(sd.rglob("*")):
+                        if item.is_file() and "__pycache__" not in item.parts:
+                            rel = item.relative_to(src).as_posix()
+                            cls._copy_clean_file(item, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+            for skill_name in PUBLIC_AGENT_SKILLS:
+                sk_dir = agents_src / "skills" / skill_name
+                if sk_dir.is_dir():
+                    for item in sorted(sk_dir.rglob("*")):
+                        if item.is_file() and "__pycache__" not in item.parts:
+                            rel = item.relative_to(src).as_posix()
+                            cls._copy_clean_file(
+                                item,
+                                out / rel,
+                                rel,
+                                copied_files,
+                                excluded_files,
+                                forbidden_tokens,
+                                sanitize_markdown_paths=True,
+                            )
+            cal_reg = agents_src / "knowledge" / "model_calibration_registry.json"
+            if cal_reg.is_file():
+                rel = cal_reg.relative_to(src).as_posix()
+                cls._copy_clean_file(cal_reg, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+            mcp_cfg_out = out / ".agents" / "mcp_config.json"
+            if not mcp_cfg_out.exists():
+                mcp_cfg_out.parent.mkdir(parents=True, exist_ok=True)
+                mcp_cfg_out.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+                copied_files.append(".agents/mcp_config.json")
+
+        # 7. 复制通用规范文档（自动脱敏文档示例路径并过滤含私人路径或个人台账的文档）
+        docs_src = src / "docs"
+        if docs_src.is_dir():
+            eng_spec = docs_src / "ENGINEERING_SPECIFICATION.md"
+            if eng_spec.is_file():
+                cls._copy_clean_file(
+                    eng_spec,
+                    out / "docs" / "ENGINEERING_SPECIFICATION.md",
+                    "docs/ENGINEERING_SPECIFICATION.md",
+                    copied_files,
+                    excluded_files,
+                    forbidden_tokens,
+                    sanitize_markdown_paths=True,
+                )
+            specs_dir = docs_src / "specs"
+            if specs_dir.is_dir():
+                for spec_f in sorted(specs_dir.rglob("*")):
+                    if spec_f.is_file():
+                        rel = spec_f.relative_to(src).as_posix()
+                        cls._copy_clean_file(
+                            spec_f,
+                            out / rel,
+                            rel,
+                            copied_files,
+                            excluded_files,
+                            forbidden_tokens,
+                            sanitize_markdown_paths=True,
+                        )
+
+        # 8. 复制可移植测试与测试夹具（tests/fixtures/）
+        tests_src = src / "tests"
+        exported_test_count = 0
+        if tests_src.is_dir():
+            for test_f in sorted(tests_src.glob("*.py")):
+                ok, reason = cls._is_test_portable(test_f, forbidden_tokens)
+                if not ok:
+                    excluded_files.append({"path": f"tests/{test_f.name}", "reason": reason})
+                    continue
+                dst_f = out / "tests" / test_f.name
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(test_f, dst_f)
+                copied_files.append(f"tests/{test_f.name}")
+                exported_test_count += 1
+
+            fixtures_src = tests_src / "fixtures"
+            if fixtures_src.is_dir():
+                for fix_f in sorted(fixtures_src.rglob("*")):
+                    if fix_f.is_file() and "__pycache__" not in fix_f.parts:
+                        rel = fix_f.relative_to(src).as_posix()
+                        cls._copy_clean_file(fix_f, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+
+        # 9. 强制出口门禁 A: 隐私与硬编码路径扫描
+        scan_targets: List[Path] = []
+        for ext in ("*.py", "*.md", "*.toml", "*.yml", "*.yaml", "*.example"):
+            scan_targets.extend(out.rglob(ext))
+        leaks = scan_portability_leaks(scan_targets, forbidden_tokens=forbidden_tokens)
+        if leaks:
+            raise RuntimeError(f"公版导出阻断：检测到可移植性/隐私泄漏: {leaks}")
+
+        # 10. 强制出口门禁 B: 全量 py_compile 编译校验
+        py_files = sorted(out.rglob("*.py"))
+        for py_f in py_files:
+            py_compile.compile(str(py_f), doraise=True)
+
+        # 11. 可选门禁 C: 在导出目录内沙箱运行核心 pytest（临时创建基线快照后清理）
+        pytest_result: Optional[Dict[str, Any]] = None
+        if run_tests:
+            snap_dir = out / ".agents" / ".snapshots"
+            created_ci_snap = False
+            if not snap_dir.exists():
+                snap_init = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        "from agy_builder.snapshot_manager import SnapshotManager; SnapshotManager.create_snapshot('.', 'ci-verify')",
+                    ],
+                    cwd=str(out),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    check=False,
+                )
+                created_ci_snap = snap_init.returncode == 0
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-m", "not slow and not real_bus", "-q"],
+                    cwd=str(out),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=verify_timeout,
+                    check=False,
+                )
+            finally:
+                if created_ci_snap and snap_dir.exists():
+                    shutil.rmtree(snap_dir, ignore_errors=True)
+            pytest_result = {
+                "returncode": proc.returncode,
+                "summary": (proc.stdout or "").strip().splitlines()[-1] if proc.stdout else "",
+                "stderr_tail": (proc.stderr or "")[-400:],
+            }
+            if proc.returncode != 0:
+                raise RuntimeError(f"公版导出沙箱 pytest 失败 (exit={proc.returncode}): {proc.stdout[-1200:]}")
+
+        return {
+            "status": "ok",
+            "output_dir": str(out),
+            "total_exported_files": len(copied_files),
+            "exported_test_count": exported_test_count,
+            "excluded_count": len(excluded_files),
+            "included_agy_os": included_agy_os,
+            "compiled_py_count": len(py_files),
+            "leaks_found": 0,
+            "pytest_result": pytest_result,
+            "excluded_files": excluded_files,
+        }

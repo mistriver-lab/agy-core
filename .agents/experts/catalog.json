@@ -1,0 +1,55 @@
+{
+  "version": "2.0.0",
+  "project_name": "项目构建器",
+  "experts_count": 3,
+  "experts": [
+    {
+      "expert_id": "quality_security_architect",
+      "name": "安全与质量把关专家",
+      "tension_axis": "合规与红线防御轴 (Compliance & Safety)",
+      "derivation_rationale": "基于通用工程基础规范与安全底线：排查硬编码密钥、严重越权漏洞与架构破损，作为第一道一票否决红线。",
+      "scope": "安全隐患排查、规范遵从度与一票否决红线",
+      "knowledge_mounts": [
+        "工程基础规范"
+      ],
+      "tools": [
+        "security_linter.py"
+      ],
+      "veto_rules": [
+        "存在硬编码密钥或严重边界漏洞一票否决"
+      ]
+    },
+    {
+      "expert_id": "core_implementer",
+      "name": "核心落地架构师",
+      "tension_axis": "实操与工艺实施轴 (Execution & Feasibility)",
+      "derivation_rationale": "基于技术方案可行性与依赖健壮性：保障代码逻辑闭环、关键测试通过与消除循环死锁，作为实施交付骨干。",
+      "scope": "方案可行性、系统吞吐、代码逻辑与依赖健全性",
+      "knowledge_mounts": [
+        "项目源码与文档"
+      ],
+      "tools": [
+        "test_runner.py"
+      ],
+      "veto_rules": [
+        "存在循环死锁或关键测试不通一票否决"
+      ]
+    },
+    {
+      "expert_id": "stakeholder_advocate",
+      "name": "最终交付代表",
+      "tension_axis": "价值与最终验收轴 (Acceptance & Value)",
+      "derivation_rationale": "基于最终用户体验与目标验收：卡控功能交付完整性与商业指标达成，作为验收出厂代表。",
+      "scope": "交付完整性、用户体验与商业目标达成",
+      "knowledge_mounts": [
+        "需求与验收清单"
+      ],
+      "tools": [
+        "acceptance_checker.py"
+      ],
+      "veto_rules": [
+        "未满足核心验收硬指标一票否决"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Pytest & Test caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Antigravity Snapshots & Temp files
+.snapshots/
+.agents/snapshots/
+.agents/cache/
+.agents/memory/
+.agents/checkpoints.db*
+dist/
+scratch/
+artifacts/
+archive/
+qa_report.json
+qa_report.md
+*.tmp
+*.log
+
+# Environment variables
+.env
+.env.local
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Dissector Dossier & Temp Test Tasks
+ARCHETYPE_DOSSIER.json
+test_audit_task_*/
+.tmp.driveupload/
+.driveupload/
+data/
