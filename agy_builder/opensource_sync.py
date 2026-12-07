@@ -109,6 +109,7 @@ HOST_COUPLED_TESTS: frozenset[str] = frozenset(
         "test_manage_py_audit_task.py",
         "test_media_qa_subagents.py",
         "test_gemini4_quota_guard.py",
+        "test_tiered_test_impact_analyzer.py",
     }
 )
 
