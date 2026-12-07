@@ -205,6 +205,45 @@ agy-gatekeeper fork-inspect main fork_remote/main   # 看懂别人 Fork 分支�
 
 ---
 
+### 实战前后对比效果（一眼看懂值不值）
+
+#### 场景 1：AI 偷偷写了 `except: pass` 掩盖报错
+- **没有 AGY Core（Before）**：测试脚本“看似没报错”，你以为修好了，上线后静默丢数据。
+- **装上 AGY Core（After）**：运行 `agy-gatekeeper audit-code`，毫秒级精准定位到行号并阻断提交：
+```text
+🛡️ 正在执行反虚伪与静默异常吞噬 AST 静态扫描: ./your-project ...
+============================================================
+📋 代码反虚伪体检报告 (发现 1 处潜伏违规)
+============================================================
+🔴 src/sync_worker.py:42 -> 发现静默异常吞噬 (except Exception: pass)，严禁掩盖物理错误！
+```
+
+#### 场景 2：AI 连续 4 次重复报错死循环 / 试图整读 5,000 行大文件爆窗
+- **没有 AGY Core（Before）**：主线程一路空转烧完几万 Token，或者上下文直接爆炸失忆。
+- **装上 AGY Core（After）**：`PreToolUse` Hook 当场物理返回 `deny` 拦截并给出替代路线：
+```json
+{
+  "decision": "deny",
+  "reason": "检测到连续 4 次同类工具调用失败，触发防死循环熔断，请先定位根因或切换策略。"
+}
+```
+
+#### 场景 3：想借鉴别人 GitHub Fork 里的好功能，但 Diff 有上千行
+- **没有 AGY Core（Before）**：翻几千行 Diff 眼花缭乱，一不小心把对方的 `C:\\Users\\<user>` 硬编码一起合进来。
+- **装上 AGY Core（After）**：跑一句 `agy-gatekeeper fork-inspect main fork_remote/main`，直接看懂：
+```text
+# Fork 魔改侦察报告 (main ... fork_remote/main)
+- 变更文件总数: 2
+- 分类分布: {'hook_or_gate': 1, 'tests': 1}
+- ⚠️ 检测到硬编码用户路径（建议重写提取而非直接 cherry-pick）: ['agy_builder/hook_rules.py']
+
+## 变更明细
+- [M] agy_builder/hook_rules.py (hook_or_gate) | +符号: BaseRule.fast_guard, new_helper | ⚠️硬编码用户: dev_mod
+- [A] tests/test_fast_guard.py (tests) | +符号: test_fast_guard
+```
+
+---
+
 ### 6 大核心精髓（打开源码看门道）
 
 仓库里包含 **130+ 套跨平台自动化测试**，全部精髓浓缩在下面 6 块能力里：
@@ -321,6 +360,18 @@ Code Health Scan : 2 issues (2 silent except:pass)
 Global Hooks     : skipped
 ================================================================
 ```
+
+### Before & After in Action
+
+1. **Catching hidden `except: pass` lies (`audit-code`)**:
+   - **Before**: Agent hides a crash behind `except Exception: pass` and claims "Fixed!".
+   - **After**: `agy-gatekeeper audit-code` flags the exact file & line via AST and blocks release (`🔴 src/sync_worker.py:42 -> silent except:pass`).
+2. **Stopping infinite retry loops (`PreToolUse` hook)**:
+   - **Before**: Agent burns tokens repeating the same failing command 10 times.
+   - **After**: Hook returns `{"decision": "deny"}` after 4 identical failures and forces a root-cause reset.
+3. **Adopting community forks safely (`fork-inspect`)**:
+   - **Before**: Manually reading 1,000-line diffs and accidentally importing someone else's local paths.
+   - **After**: `fork-inspect` prints exact AST symbol additions (`+BaseRule.fast_guard`) and warns on any hardcoded user paths.
 
 ### 6 Core Pillars
 
