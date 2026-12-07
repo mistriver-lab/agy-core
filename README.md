@@ -49,7 +49,22 @@ flowchart LR
 | `python -m agy_builder.gatekeeper fork-inspect main <ref>` | AST symbol diff + hardcoded path check on any fork branch |
 | `python -m agy_builder.gatekeeper verify` | Run tiered smoke & impact-analyzed verification |
 
-### Quick Start
+### Quick Start (30 Seconds, Any Python Project)
+
+You don't need any specific IDE or complex config to try **AGY Core** on an existing project:
+
+```bash
+# Option A: Install directly via pip / uv (no clone needed)
+pip install git+https://github.com/mistriver-lab/agy-core.git
+
+# Run the onboarding wizard in your project (probes env, creates baseline snapshot, scans hidden issues)
+agy-gatekeeper setup --dir .
+
+# Or scan any codebase for silent exception swallowing (`except: pass`)
+agy-gatekeeper audit-code
+```
+
+For contributors / full local dev:
 
 ```bash
 git clone https://github.com/mistriver-lab/agy-core.git
@@ -58,10 +73,6 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
-
-# Run core gates
-python -m agy_builder.gatekeeper audit-code
-pytest tests/test_fork_scout_and_portability.py tests/test_opensource_sync.py -v
 pytest -m "not slow and not real_bus" -q
 ```
 
@@ -84,21 +95,34 @@ pytest -m "not slow and not real_bus" -q
 - **版本快照与秒级回退**：重构或升级前自动建基线快照，异常时秒级原子回滚。
 - **Fork 魔改侦察（`fork_scout.py`）**：对任意社区 Fork 分支生成 AST 符号级增删摘要与硬编码风险雷达，配合 `git worktree` 沙箱零污染试跑与精准提取。
 
-### 常用命令速查
+### 30 秒极简上手（任意 Python 项目零配置体验）
+
+不需要特定客户端或复杂配置，在任意现有项目目录下跑两条命令即可立刻体检和加安全快照：
 
 ```bash
-# 1. 克隆并安装（零运行时三方依赖）
+# 1. 直接安装（无需手动 clone）
+pip install git+https://github.com/mistriver-lab/agy-core.git
+
+# 2. 在你的项目目录运行一键向导（探测环境 + 建基线快照 + 扫出隐藏的 except: pass 隐患）
+agy-gatekeeper setup --dir .
+
+# 3. 随时单独执行 AST 反虚伪代码体检
+agy-gatekeeper audit-code
+```
+
+### 常用命令速查（进阶与协同）
+
+```bash
+# 1. 克隆并安装完整开发环境（零运行时三方依赖）
 git clone https://github.com/mistriver-lab/agy-core.git
 cd agy-core
 pip install -e ".[dev]"
 
-# 2. 执行 AST 反虚伪扫描
-python -m agy_builder.gatekeeper audit-code
-
-# 3. 侦察他人 Fork 魔改差异（AST 符号增量 + 硬编码检测）
+# 2. 侦察他人 Fork 魔改差异（AST 符号增量 + 硬编码检测）
 python -m agy_builder.gatekeeper fork-inspect main fork_remote/main
 
-# 4. 门禁验货并原子发布本地 Hook 运行时快照
+# 3. 门禁验货并原子发布本地 Hook 运行时快照（已有 hooks.json 会自动备份）
+python -m agy_builder.gatekeeper setup --install-hooks
 python -m agy_builder.gatekeeper hook-release
 ```
 

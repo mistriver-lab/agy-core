@@ -2198,6 +2198,13 @@ def main(argv=None):
     p_export.add_argument("--verify", action="store_true", help="Run core pytest inside exported directory")
     p_export.add_argument("--json", action="store_true", help="Output JSON result")
 
+    # setup (新手 30 秒一键环境体检与最小护栏初始化)
+    p_setup = subparsers.add_parser("setup", help="Beginner-friendly onboarding wizard: probe host, init guardrails, and audit code")
+    p_setup.add_argument("--dir", default=".", help="Target workspace directory (default: .)")
+    p_setup.add_argument("--dry-run", action="store_true", help="Preview actions without writing files")
+    p_setup.add_argument("--install-hooks", action="store_true", help="Backup existing hooks.json and deploy global hook shim")
+    p_setup.add_argument("--json", action="store_true", help="Output JSON result")
+
     # sidecar (SPEC-36 宿主客户端 Sidecar 扩展脚手架与契约门禁)
     p_sidecar = subparsers.add_parser("sidecar", help="Manage and validate Antigravity Sidecar extensions (SPEC-36)")
     p_sidecar_sub = p_sidecar.add_subparsers(dest="sidecar_action", help="Sidecar subaction")
@@ -4788,6 +4795,22 @@ def main(argv=None):
                 f"✅ 公版脱敏导出完成: {res['output_dir']} | 文件数={res['total_exported_files']} "
                 f"| 单测={res['exported_test_count']} | agy_os={res['included_agy_os']} | 泄漏=0"
             )
+        if argv is not None:
+            return 0
+        sys.exit(0)
+
+    elif args.action == "setup":
+        from .setup_wizard import SetupWizard
+        res = SetupWizard.run_setup(
+            target_dir=args.dir,
+            dry_run=bool(getattr(args, "dry_run", False)),
+            install_hooks=bool(getattr(args, "install_hooks", False)),
+        )
+        if getattr(args, "json", False):
+            from .fast_json import dumps
+            print(dumps(res))
+        else:
+            print(SetupWizard.render_summary(res))
         if argv is not None:
             return 0
         sys.exit(0)
