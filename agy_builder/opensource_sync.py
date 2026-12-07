@@ -182,6 +182,8 @@ def render_public_readme() -> str:
 **AGY Core 就是从这些真实踩坑里长出来的。**  
 它不靠“求求 AI 遵守提示词”，而是用**纯 Python 标准库（零三方强依赖）**写成了一套硬核运行时底座：把快照备份、异常扫描、Hook 拦截、Token 熔断、跨会话记忆和 Fork 魔改侦察全部变成确定性的代码门禁。
 
+> **适合谁？** 如果你只是偶尔让 AI 写个几十行一次性脚本，你可能用不上它；但只要你开始用 AI 长期维护真实工程、开多窗口并发跑几十上百步长会话，它就是你的**黑匣子与安全带**。
+
 ---
 
 ### 有没有 AGY Core，差别在哪？
@@ -361,6 +363,8 @@ Using AI to write a 30-line script is effortless. Using AI to build and maintain
 4. **Unverified "all tests passed" claims**: The agent skips real test execution or modifies files without running regression checks.
 
 **AGY Core** turns soft prompt guidelines into **deterministic, zero-dependency Python runtime guardrails** (pure standard library, cross-platform Windows + POSIX).
+
+> **Who is this for?** If you only ask AI for quick 30-line snippets, you don't need this. But once you rely on AI agents to maintain real codebases across long, multi-window sessions, AGY Core is the black box and safety belt that keeps them from going off the rails.
 
 ### Without vs. With AGY Core
 
