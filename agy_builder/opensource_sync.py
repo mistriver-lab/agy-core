@@ -114,6 +114,34 @@ HOST_COUPLED_TESTS: frozenset[str] = frozenset(
 )
 
 
+def render_terminal_demo_svg() -> str:
+    """生成高清晰度终端演示 SVG，用于在 GitHub README 首屏直观展示效果。"""
+    return """<svg xmlns="http://www.w3.org/2000/svg" width="820" height="390" viewBox="0 0 820 390" role="img" aria-label="AGY Core Terminal Demo">
+  <rect width="820" height="390" rx="12" fill="#0d1117"/>
+  <rect x="0" y="0" width="820" height="36" rx="12" fill="#161b22"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text x="410" y="23" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">agy-gatekeeper — Python 3.11 — zero dependencies</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13.5">
+    <text x="24" y="68" fill="#58a6ff">$ agy-gatekeeper setup --dir ./my-project</text>
+    <text x="24" y="92" fill="#8b949e">================================================================</text>
+    <text x="24" y="114" fill="#f0f6fc" font-weight="bold">AGY Core Onboarding &amp; Setup Summary</text>
+    <text x="24" y="136" fill="#8b949e">================================================================</text>
+    <text x="24" y="160" fill="#c9d1d9">Target Workspace : ./my-project</text>
+    <text x="24" y="182" fill="#c9d1d9">Python / Git     : Python 3.11.9 | git=OK</text>
+    <text x="24" y="204" fill="#c9d1d9">Detected Clients : antigravity, claude_code</text>
+    <text x="24" y="226" fill="#3fb950">Actions Taken    : create:STATE.md, create:.agents/rules/GEMINI.md, create:baseline_snapshot</text>
+    <text x="24" y="248" fill="#d29922">Code Health Scan : 2 issues (2 silent except:pass detected)</text>
+    <text x="24" y="270" fill="#8b949e">----------------------------------------------------------------</text>
+    <text x="24" y="298" fill="#58a6ff">$ agy-gatekeeper audit-code</text>
+    <text x="24" y="322" fill="#f85149">src/sync_worker.py:42 -&gt; SILENT_EXCEPTION_SWALLOW (except Exception: pass)</text>
+    <text x="24" y="346" fill="#3fb950">Snapshot snap_20261207_163000 ready — instant rollback enabled.</text>
+  </g>
+</svg>
+"""
+
+
 def render_public_readme() -> str:
     """生成面向 GitHub 外部开发者的中英双语正式公版 README.md。"""
     return """<div align="center">
@@ -129,6 +157,10 @@ def render_public_readme() -> str:
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)
 
 [中文说明](#中文说明) · [English](#english)
+
+<br/>
+
+![AGY Core Terminal Demo](assets/demo_terminal.svg)
 
 </div>
 
@@ -307,6 +339,10 @@ agy-core/
   python -m agy_builder.gatekeeper setup --install-hooks   # 自动备份原有 hooks.json 为 .bak
   python -m agy_builder.gatekeeper hook-release            # 跑通 Hook 门禁并原子发布快照
   ```
+- **被 Hook 拦住了怎么办？（安全逃生口）**：
+  - 如果是 Hook 升级后误拦：执行 `python -m agy_builder.gatekeeper hook-rollback` 一秒回退到上一版稳定快照；
+  - 想排查为什么被拦或看垫片异常日志：直接查看 `~/.gemini/antigravity/logs/hook_failures.log`；
+  - 本地临时提交草稿代码想跳过 Git 钩子：`git commit -m "WIP" --no-verify`（记得提 PR 前修复）。
 - **参与共建**：欢迎直接提 Issue 吐槽或发 PR，或者贴出你的 Fork 分支！所有 PR 都会在 GitHub Actions 双平台自动验货。
 
 ---
@@ -382,7 +418,7 @@ Global Hooks     : skipped
 5. **Model Calibration & Trajectory Evaluation** ([model_calibration_gate.py](agy_builder/model_calibration_gate.py), [trajectory_evaluator.py](agy_builder/trajectory_evaluator.py)): Right-sizes model/thinking tiers and validates tool-call trajectories.
 6. **Fork Scout & Clean Open-Source Sync** ([fork_scout.py](agy_builder/fork_scout.py), [opensource_sync.py](agy_builder/opensource_sync.py)): Inspects fork branches via AST diff + `git worktree` sandboxes so community improvements can be safely extracted.
 
-### Contributor Setup & License
+### Contributor Setup, Escape Hatch & License
 
 ```bash
 git clone https://github.com/mistriver-lab/agy-core.git
@@ -390,6 +426,11 @@ cd agy-core
 pip install -e ".[dev]"
 pytest -m "not slow and not real_bus" -q
 ```
+
+- **Escape Hatch (If a hook blocks you unexpectedly)**:
+  - Roll back the global hook release in one second: `python -m agy_builder.gatekeeper hook-rollback`
+  - Inspect hook shim diagnostics: `~/.gemini/antigravity/logs/hook_failures.log`
+  - Bypass local Git pre-commit checks for WIP commits: `git commit -m "WIP" --no-verify`
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for modular extension rules. Licensed under [MIT](LICENSE).
 """
@@ -543,9 +584,13 @@ class OpenSourceExporter:
         for rel in ROOT_PUBLIC_FILES + PUBLIC_WORKFLOW_FILES + PUBLIC_SCRIPT_FILES:
             cls._copy_clean_file(src / rel, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
 
-        # 2. 生成洁净公版 README.md、初始 STATE.md 与 CHANGELOG.md
+        # 2. 生成洁净公版 README.md、终端演示 SVG、初始 STATE.md 与 CHANGELOG.md
         (out / "README.md").write_text(render_public_readme(), encoding="utf-8")
         copied_files.append("README.md")
+        demo_svg = out / "assets" / "demo_terminal.svg"
+        demo_svg.parent.mkdir(parents=True, exist_ok=True)
+        demo_svg.write_text(render_terminal_demo_svg(), encoding="utf-8")
+        copied_files.append("assets/demo_terminal.svg")
         (out / "STATE.md").write_text(render_clean_state_md(), encoding="utf-8")
         copied_files.append("STATE.md")
         (out / "CHANGELOG.md").write_text(render_clean_changelog_md(), encoding="utf-8")

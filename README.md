@@ -12,6 +12,10 @@
 
 [中文说明](#中文说明) · [English](#english)
 
+<br/>
+
+![AGY Core Terminal Demo](assets/demo_terminal.svg)
+
 </div>
 
 ---
@@ -189,6 +193,10 @@ agy-core/
   python -m agy_builder.gatekeeper setup --install-hooks   # 自动备份原有 hooks.json 为 .bak
   python -m agy_builder.gatekeeper hook-release            # 跑通 Hook 门禁并原子发布快照
   ```
+- **被 Hook 拦住了怎么办？（安全逃生口）**：
+  - 如果是 Hook 升级后误拦：执行 `python -m agy_builder.gatekeeper hook-rollback` 一秒回退到上一版稳定快照；
+  - 想排查为什么被拦或看垫片异常日志：直接查看 `~/.gemini/antigravity/logs/hook_failures.log`；
+  - 本地临时提交草稿代码想跳过 Git 钩子：`git commit -m "WIP" --no-verify`（记得提 PR 前修复）。
 - **参与共建**：欢迎直接提 Issue 吐槽或发 PR，或者贴出你的 Fork 分支！所有 PR 都会在 GitHub Actions 双平台自动验货。
 
 ---
@@ -264,7 +272,7 @@ Global Hooks     : skipped
 5. **Model Calibration & Trajectory Evaluation** ([model_calibration_gate.py](agy_builder/model_calibration_gate.py), [trajectory_evaluator.py](agy_builder/trajectory_evaluator.py)): Right-sizes model/thinking tiers and validates tool-call trajectories.
 6. **Fork Scout & Clean Open-Source Sync** ([fork_scout.py](agy_builder/fork_scout.py), [opensource_sync.py](agy_builder/opensource_sync.py)): Inspects fork branches via AST diff + `git worktree` sandboxes so community improvements can be safely extracted.
 
-### Contributor Setup & License
+### Contributor Setup, Escape Hatch & License
 
 ```bash
 git clone https://github.com/mistriver-lab/agy-core.git
@@ -272,5 +280,10 @@ cd agy-core
 pip install -e ".[dev]"
 pytest -m "not slow and not real_bus" -q
 ```
+
+- **Escape Hatch (If a hook blocks you unexpectedly)**:
+  - Roll back the global hook release in one second: `python -m agy_builder.gatekeeper hook-rollback`
+  - Inspect hook shim diagnostics: `~/.gemini/antigravity/logs/hook_failures.log`
+  - Bypass local Git pre-commit checks for WIP commits: `git commit -m "WIP" --no-verify`
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for modular extension rules. Licensed under [MIT](LICENSE).
