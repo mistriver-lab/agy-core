@@ -89,7 +89,7 @@ PUBLIC_AGENT_SKILLS: tuple[str, ...] = (
     "agy-swarm-dispatch",
 )
 
-# 已知与特定宿主机桌面应用耦合的脚本/测试文件名
+# 已知与特定宿主机桌面应用或本机 ~/.gemini 运行态耦合的脚本/测试文件名
 HOST_COUPLED_TESTS: frozenset[str] = frozenset(
     {
         "run_fleet_sample_tests.py",
@@ -99,6 +99,16 @@ HOST_COUPLED_TESTS: frozenset[str] = frozenset(
         "test_tiered_test_pyramid.py",
         "test_grid_vision_template.py",
         "test_soul_mirror_template.py",
+        "test_client_v229_compatibility.py",
+        "test_epistemic_sourcing_gate.py",
+        "test_fleet_monitor_runtime.py",
+        "test_fleet_monitor_sidecar.py",
+        "test_hook_overwrite.py",
+        "test_plugin_autonomous_management.py",
+        "test_substrate_manager.py",
+        "test_manage_py_audit_task.py",
+        "test_media_qa_subagents.py",
+        "test_gemini4_quota_guard.py",
     }
 )
 
@@ -180,6 +190,20 @@ def render_clean_changelog_md() -> str:
 - [x] Cross-platform file lock, atomic FS, and unified `SubstratePaths`
 - [x] Snapshot & instant rollback engine
 - [x] AST anti-hypocrisy linter, portability leak scanner, and `ForkScout`
+"""
+
+
+def render_clean_gemini_md() -> str:
+    """生成精简且满足字符预算的公版 .agents/rules/GEMINI.md。"""
+    return """---
+trigger: always_on
+---
+# AGY Core Engineering Rules
+
+- **Zero-Dependency Core**: Keep `agy_builder/` and `agy/` on Python stdlib only.
+- **No Hardcoded User Paths**: Always resolve paths via `agy_builder.substrate_paths`.
+- **Anti-Hypocrisy**: Never swallow exceptions silently (`except: pass`); run `python -m agy_builder.gatekeeper audit-code`.
+- **Verification First**: Run targeted `pytest` after edits and release hooks via `hook-release`.
 """
 
 
@@ -380,6 +404,9 @@ class OpenSourceExporter:
                 mcp_cfg_out.parent.mkdir(parents=True, exist_ok=True)
                 mcp_cfg_out.write_text('{"mcpServers": {}}\n', encoding="utf-8")
                 copied_files.append(".agents/mcp_config.json")
+            gemini_rule_out = out / ".agents" / "rules" / "GEMINI.md"
+            gemini_rule_out.parent.mkdir(parents=True, exist_ok=True)
+            gemini_rule_out.write_text(render_clean_gemini_md(), encoding="utf-8")
 
         # 7. 复制通用规范文档（自动脱敏文档示例路径并过滤含私人路径或个人台账的文档）
         docs_src = src / "docs"
