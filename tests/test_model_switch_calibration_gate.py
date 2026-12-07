@@ -226,7 +226,7 @@ def test_pre_invocation_hook_cache_and_subagent_protection():
         ) == {}
 
 
-def test_pre_invocation_hook_terminates_on_severe_mismatch():
+def test_pre_invocation_hook_advises_without_terminating_on_severe_mismatch():
     res = build_model_switch_pre_invocation(
         {
             "invocationNum": 1,
@@ -234,9 +234,14 @@ def test_pre_invocation_hook_terminates_on_severe_mismatch():
             "lastUserInput": "把这份文档里两个错别字改一下",
         }
     )
-    assert res.get("terminationBehavior") == "terminate"
-    err_msg = res["injectSteps"][0]["errorMessage"]["userMessage"]
-    assert "Hydrogen" in err_msg
+    assert res.get("terminationBehavior") != "terminate"
+    sys_msg_obj = res["injectSteps"][0]["systemMessage"]
+    assert "metadata" not in sys_msg_obj
+    assert "errorMessage" not in res["injectSteps"][0]
+    msg = sys_msg_obj["systemMessage"]
+    assert "Hydrogen" in msg
+    assert "由您决定" in msg or "由用户决定" in msg
+    assert "不中断" in msg
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +301,7 @@ def test_empty_or_continuation_ack_never_triggers_pre_invocation(ack_input: str)
 def test_smart_pre_invocation_combines_spec40_and_spec39():
     from agy_builder.global_hook_engine import handle_smart_pre_invocation
 
-    # 1. 严重失配优先 terminate，不额外混入 SPEC-39 提示
+    # 1. 严重失配改为非阻断强提醒，不返回 terminate，且保留 injectSteps
     res_stop = handle_smart_pre_invocation(
         {
             "invocationNum": 1,
@@ -304,7 +309,9 @@ def test_smart_pre_invocation_combines_spec40_and_spec39():
             "lastUserInput": "把这份文档里两个错别字改一下",
         }
     )
-    assert res_stop.get("terminationBehavior") == "terminate"
+    assert res_stop.get("terminationBehavior") != "terminate"
+    assert len(res_stop.get("injectSteps", [])) >= 1
+    assert "Hydrogen" in res_stop["injectSteps"][0]["systemMessage"]["systemMessage"]
 
     # 2. 模型合适 + 命中蜂群结构门槛 -> 输出 SPEC-39 轻量拓扑提示
     res_swarm = handle_smart_pre_invocation(
@@ -428,7 +435,8 @@ def test_established_session_never_terminates_mid_conversation(tmp_path: Path):
     )
     assert res_mid_severe.get("terminationBehavior") != "terminate"
     assert "injectSteps" in res_mid_severe
-    assert "免停机放行" in res_mid_severe["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+    assert "metadata" not in res_mid_severe["injectSteps"][0]["systemMessage"]
+    assert "免停机放行" in res_mid_severe["injectSteps"][0]["systemMessage"]["systemMessage"]
 
     # 2. 老会话中途工作区兜底普通对话直接静默 {}
     res_mid_fallback = build_model_switch_pre_invocation(
@@ -442,7 +450,7 @@ def test_established_session_never_terminates_mid_conversation(tmp_path: Path):
     )
     assert res_mid_fallback == {}
 
-    # 3. 新会话首轮（尚未有 PLANNER_RESPONSE）严重失配仍正常 terminate
+    # 3. 新会话首轮（尚未有 PLANNER_RESPONSE）严重失配也只做纯提醒不打断，不触发 terminate
     fresh_log = tmp_path / "fresh_transcript.jsonl"
     fresh_log.write_text(
         json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT"}) + "\n",
@@ -456,4 +464,29 @@ def test_established_session_never_terminates_mid_conversation(tmp_path: Path):
             "transcriptPath": str(fresh_log),
         }
     )
-    assert res_fresh_severe.get("terminationBehavior") == "terminate"
+    assert res_fresh_severe.get("terminationBehavior") != "terminate"
+    assert "injectSteps" in res_fresh_severe
+    assert "metadata" not in res_fresh_severe["injectSteps"][0]["systemMessage"]
+    assert "不中断" in res_fresh_severe["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+
+def test_ipa_dev_never_interrupted_only_advised():
+    """回归：ipa开发等连续长任务工作区，即使用低档位跑高阶任务也只提醒不打断，换不换由人决定。"""
+    from agy_builder.global_hook_engine import handle_smart_pre_invocation
+
+    payload = {
+        "invocationNum": 1,
+        "modelName": "Gemini 4 Hydrogen (Low)",
+        "lastUserInput": "排查这个 iOS ipa 重签名闪退并一气呵成打包修复",
+        "workspacePaths": ["C:/Users/alice/Desktop/ipa开发"],
+    }
+    for fn in (build_model_switch_pre_invocation, handle_smart_pre_invocation):
+        res = fn(payload)
+        assert res.get("terminationBehavior") != "terminate"
+        steps = res.get("injectSteps", [])
+        assert len(steps) >= 1
+        sys_msg_obj = steps[0]["systemMessage"]
+        assert "metadata" not in sys_msg_obj
+        msg = sys_msg_obj["systemMessage"]
+        assert "Neon" in msg
+        assert "由您决定" in msg

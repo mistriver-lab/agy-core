@@ -285,8 +285,8 @@ def build_pre_invocation_response(payload: Any) -> Dict[str, Any]:
     if decision.action == "none" or not decision.advisory_text:
         return {}
 
-    sys_msg_obj: Dict[str, Any] = {"systemMessage": decision.advisory_text}
-    if decision.user_markdown:
-        sys_msg_obj["metadata"] = {"user_markdown": decision.user_markdown}
+    sys_msg_text = decision.advisory_text
+    if decision.user_markdown and decision.user_markdown not in sys_msg_text:
+        sys_msg_text = f"{sys_msg_text}\n{decision.user_markdown}"
 
-    return {"injectSteps": [{"systemMessage": sys_msg_obj}]}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": sys_msg_text}}]}

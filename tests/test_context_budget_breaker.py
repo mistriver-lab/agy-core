@@ -344,8 +344,7 @@ class TestContextBudgetBreaker(unittest.TestCase):
         y_msg = res_y1["injectSteps"][0]["systemMessage"]
         self.assertIn("黄线", y_msg["systemMessage"])
         self.assertIn("/compact", y_msg["systemMessage"])
-        self.assertIn("黄线", y_msg["metadata"]["user_markdown"])
-        self.assertIn("/compact", y_msg["metadata"]["user_markdown"])
+        self.assertNotIn("metadata", y_msg)
 
         res_y2 = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
         self.assertEqual(res_y2.get("injectSteps"), [])
@@ -358,8 +357,7 @@ class TestContextBudgetBreaker(unittest.TestCase):
         self.assertIn("红线", r_msg["systemMessage"])
         self.assertIn("STATE.md", r_msg["systemMessage"])
         self.assertIn("/compact", r_msg["systemMessage"])
-        self.assertIn("红线", r_msg["metadata"]["user_markdown"])
-        self.assertIn("STATE.md", r_msg["metadata"]["user_markdown"])
+        self.assertNotIn("metadata", r_msg)
 
         res_r2 = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
         self.assertEqual(res_r2.get("injectSteps"), [])
@@ -402,6 +400,43 @@ class TestContextBudgetBreaker(unittest.TestCase):
             self.assertEqual(res_sub.get("injectSteps"), [])
         finally:
             os.environ.pop("AGY_SUBAGENT_ACTIVE", None)
+
+    def test_10b_legacy_budget_warn_state_without_version_resets_and_rewarns(self):
+        """场景 j-2: 旧版无 state_version 的 budget_warn_state 自动解锁，补发 1 次红线预警并升级为 state_version=2"""
+        from agy_builder.global_hook_engine import (
+            BUDGET_WARN_STATE_VERSION,
+            _safe_conv_key,
+            handle_post_invocation,
+        )
+
+        state_dir = Path(self.tmp_dir.name) / "legacy_budget_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        self._write_transcript(line_count=30, target_total_bytes=1_200_000)
+        file_size = self.transcript_file.stat().st_size
+
+        state_file = state_dir / f"{_safe_conv_key(self.conv_id, self.transcript_file)}.json"
+        state_file.write_text(
+            json.dumps({
+                "checkpoint_sig": "cp:0:0",
+                "warned_levels": ["YELLOW_WARNING", "RED_CRITICAL"],
+                "warned_flags": ["cache_drop_warn"],
+                "last_scan_offset": file_size,
+            }),
+            encoding="utf-8",
+        )
+
+        payload = {"conversationId": self.conv_id, "transcriptPath": str(self.transcript_file)}
+        res_rewarn = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+        self.assertEqual(len(res_rewarn.get("injectSteps", [])), 1)
+        sys_msg = res_rewarn["injectSteps"][0]["systemMessage"]
+        self.assertIn("红线", sys_msg["systemMessage"])
+        self.assertNotIn("metadata", sys_msg)
+
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved.get("state_version"), BUDGET_WARN_STATE_VERSION)
+
+        res_dedup = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+        self.assertEqual(res_dedup.get("injectSteps"), [])
 
     def test_11_post_invocation_via_shim_subprocess_end_to_end(self):
         """场景 k: 通过 agy_hook_shim.py post-invocation 子进程端到端验收高水位注入与损坏快照 Fail-Open"""
@@ -447,7 +482,7 @@ class TestContextBudgetBreaker(unittest.TestCase):
             self.assertEqual(len(out_ok.get("injectSteps", [])), 1)
             sys_msg = out_ok["injectSteps"][0]["systemMessage"]
             self.assertIn("红线", sys_msg["systemMessage"])
-            self.assertIn("user_markdown", sys_msg.get("metadata", {}))
+            self.assertNotIn("metadata", sys_msg)
 
             # 第二次同周期调用应去重返回空
             proc_dup = subprocess.run(

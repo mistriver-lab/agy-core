@@ -64,8 +64,7 @@ def test_pre_tool_use_step_idx_and_read_file_contract(tmp_path):
     sys_msg_obj = steps[0]["systemMessage"]
     assert str(RED_STEP_THRESHOLD) in sys_msg_obj["systemMessage"]
     assert "/compact" in sys_msg_obj["systemMessage"]
-    assert "user_markdown" in sys_msg_obj.get("metadata", {})
-    assert str(RED_STEP_THRESHOLD) in sys_msg_obj["metadata"]["user_markdown"]
+    assert "metadata" not in sys_msg_obj
 
     # PostInvocation 也应兼容官方 initialNumSteps 字段
     post_res_init = handle_post_invocation(

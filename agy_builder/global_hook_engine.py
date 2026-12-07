@@ -57,6 +57,7 @@ _ALL_SOFT_WARN_FLAGS = (
     "cache_drop_warn",
     "model_switch_warn",
 )
+BUDGET_WARN_STATE_VERSION = 2
 
 
 def _unquote_arg(val: Any) -> str:
@@ -656,11 +657,14 @@ def handle_post_invocation(
     """
     PostInvocation Hook 处理器 (SPEC-34 真预警注入):
     - 仅在模型调用结束后、跨过黄线 (>=140k / 200步) 或红线 (>=200k / 350步) 时，
-      通过官方 injectSteps -> systemMessage (+ metadata.user_markdown) 各注入 1 次；
-    - 增补 3 项低打断温和改道提醒（同周期各注 1 次，绝不硬拦）：
+      通过官方 injectSteps -> systemMessage 注入 1 次；
+    - 注意：因客户端 Go 层 ScrubInternalFields 对 map<string, string> 会 panic，严禁在 systemMessage 中附带 metadata；
+    - 增补 5 项低打断温和改道提醒（同周期各注 1 次，绝不硬拦）：
       1) 主线程单段直读图片 >=4 张或 media_0.png >=3 次；
       2) carbon-high / opus-*-high 连续 >=10 次纯只读工具；
       3) 无 StartLine/EndLine 整读 >800 行源码；
+      4) 前缀缓存归零冷读 >=2 次；
+      5) 长会话中途切模 >=3 次；
     - 同一压缩周期 (checkpoint_sig) 内去重不刷屏；红线已发且无待发软提醒时走 O(1) 增量短路。
     """
     empty_res: Dict[str, Any] = {"injectSteps": [], "terminationBehavior": ""}
@@ -686,8 +690,13 @@ def handle_post_invocation(
 
     state_file = _get_budget_warn_state_dir(state_dir) / f"{_safe_conv_key(conv_id, t_path)}.json"
     saved = _load_budget_warn_state(state_file)
-    warned_levels = list(saved.get("warned_levels", [])) if isinstance(saved.get("warned_levels"), list) else []
-    warned_flags = list(saved.get("warned_flags", [])) if isinstance(saved.get("warned_flags"), list) else []
+    state_version_ok = saved.get("state_version") == BUDGET_WARN_STATE_VERSION
+    if state_version_ok:
+        warned_levels = list(saved.get("warned_levels", [])) if isinstance(saved.get("warned_levels"), list) else []
+        warned_flags = list(saved.get("warned_flags", [])) if isinstance(saved.get("warned_flags"), list) else []
+    else:
+        warned_levels = []
+        warned_flags = []
 
     file_size = 0
     checkpoint_sig = "no_file"
@@ -696,7 +705,8 @@ def handle_post_invocation(
             file_size = t_path.stat().st_size
             last_offset = saved.get("last_scan_offset", -1)
             if (
-                "RED_CRITICAL" in warned_levels
+                state_version_ok
+                and "RED_CRITICAL" in warned_levels
                 and isinstance(last_offset, int)
                 and 0 <= last_offset <= file_size
             ):
@@ -712,6 +722,7 @@ def handle_post_invocation(
                     _save_budget_warn_state(
                         state_file,
                         {
+                            "state_version": BUDGET_WARN_STATE_VERSION,
                             "checkpoint_sig": saved.get("checkpoint_sig", "cp:0:0"),
                             "warned_levels": warned_levels,
                             "warned_flags": warned_flags,
@@ -739,8 +750,7 @@ def handle_post_invocation(
     status = session_info.get("status", "HEALTHY")
 
     sys_parts: List[str] = []
-    md_parts: List[str] = []
-    state_dirty = saved.get("checkpoint_sig") != checkpoint_sig
+    state_dirty = (not state_version_ok) or (saved.get("checkpoint_sig") != checkpoint_sig)
 
     if status == "HEALTHY":
         if warned_levels:
@@ -750,24 +760,12 @@ def handle_post_invocation(
         if "YELLOW_WARNING" not in warned_levels and "RED_CRITICAL" not in warned_levels:
             warned_levels = ["YELLOW_WARNING"]
             state_dirty = True
-            est_k = session_info.get("est_context_tokens_k", 0.0)
-            steps = session_info.get("total_steps", 0)
             sys_parts.append(session_info["message"])
-            md_parts.append(
-                f"> ⚠️ **【AGY-OS 上下文黄线预警 (SPEC-34)】** 当前活跃上下文约 **{est_k}k Tokens**（黄线 {YELLOW_CONTEXT_TOKENS_K}k），"
-                f"活跃 **{steps} 步**（兜底 {YELLOW_STEP_THRESHOLD} 步）。当前任务收尾后建议执行 `/compact` 压缩上下文或基于 `STATE.md` 换窗。"
-            )
     elif status == "RED_CRITICAL":
         if "RED_CRITICAL" not in warned_levels:
             warned_levels = ["YELLOW_WARNING", "RED_CRITICAL"]
             state_dirty = True
-            est_k = session_info.get("est_context_tokens_k", 0.0)
-            steps = session_info.get("total_steps", 0)
             sys_parts.append(session_info["message"])
-            md_parts.append(
-                f"> 🔴 **【AGY-OS 上下文红线预警 (SPEC-34)】** 当前活跃上下文约 **{est_k}k Tokens**（红线 {RED_CONTEXT_TOKENS_K}k），"
-                f"活跃 **{steps} 步**（兜底 {RED_STEP_THRESHOLD} 步）。请完成当前收尾并更新 `STATE.md` 后立即执行 `/compact` 或新开会话接力！"
-            )
 
     img_cnt = int(session_info.get("image_read_count", 0) or 0)
     m0_cnt = int(session_info.get("media_0_read_count", 0) or 0)
@@ -776,12 +774,8 @@ def handle_post_invocation(
         state_dirty = True
         sys_parts.append(
             f"🖼️ 【AGY-OS 多模态节流提醒 (SPEC-34)】当前活跃段主线程已直读图片 {img_cnt} 张"
-            f"（其中 `media_0.png` {m0_cnt} 次）。本提醒不中断当前任务，但建议后续截图检查改用 Python/PIL 离线脚本或派发 "
+            f"（其中 `media_0.png` {m0_cnt} 次）。本提醒不中断当前任务，建议后续截图检查改用 Python/PIL 离线脚本或派发 "
             f"`invoke_subagent(..., Model=\"flash\")` 执行（主线程累计达 {IMAGE_READ_BLOCK_THRESHOLD} 张将触发看图熔断）。"
-        )
-        md_parts.append(
-            f"> 🖼️ **【AGY-OS 多模态节流提醒】** 主线程本段已直读 **{img_cnt} 张**图片（`media_0.png` **{m0_cnt} 次**）。"
-            f"建议改用离线脚本或 `flash` 子代理看图；累计达 **{IMAGE_READ_BLOCK_THRESHOLD} 张**将触发 PreToolUse 看图熔断。"
         )
 
     heavy_ro = int(session_info.get("heavy_model_consecutive_readonly_tools", 0) or 0)
@@ -792,10 +786,6 @@ def handle_post_invocation(
         sys_parts.append(
             f"⚡ 【AGY-OS 算力降档提醒 (SPEC-34)】检测到 `{act_model}` 已连续执行 {heavy_ro} 次纯只读工具。"
             "本提醒不中断当前推进，建议大范围检索/读代码改派 `research` (`Model=\"flash\"`) 子代理或暂时切低档思考等级，结论出再回切高档。"
-        )
-        md_parts.append(
-            f"> ⚡ **【AGY-OS 算力降档提醒】** `{act_model}` 已连续执行 **{heavy_ro} 次**纯只读工具，"
-            "建议改派 `research` (`flash`) 子代理或切低档探索以节省成本。"
         )
 
     large_hit = session_info.get("large_source_read_hit")
@@ -808,10 +798,6 @@ def handle_post_invocation(
             f"📏 【AGY-OS 源码精读提醒 (SPEC-34)】检测到对超 {LARGE_SOURCE_LINE_THRESHOLD} 行源码 `{hit_name}`（约 {hit_lines} 行）"
             "发起了无 `StartLine`/`EndLine` 整读。本提醒不中断执行，后续请先用 `git grep -n` 或 `agy.inspect_code_outlines` 定位行号再分段精读。"
         )
-        md_parts.append(
-            f"> 📏 **【AGY-OS 源码精读提醒】** 已整读 >{LARGE_SOURCE_LINE_THRESHOLD} 行源码 `{hit_name}`（{hit_lines} 行）且未传行号区间，"
-            "建议优先用 `git grep -n` / `inspect_code_outlines` 定位后分段读取。"
-        )
 
     cache_drops = int(session_info.get("cache_drop_events", 0) or 0)
     cache_drop_fresh = int(session_info.get("cache_drop_fresh_tokens", 0) or 0)
@@ -823,10 +809,6 @@ def handle_post_invocation(
             f"🧯 【AGY-OS 缓存断崖预警 (SPEC-34)】本活跃段已检测到 {cache_drops} 次前缀缓存归零冷读"
             f"（累计全价重算约 {fresh_k}k input_tokens）。本提醒不中断执行，建议尽快收尾并执行 `/compact` 或新开窗口缩小爆炸半径，"
             "并确认 `Settings -> AI Credit Overages` 已设为 `Never`。"
-        )
-        md_parts.append(
-            f"> 🧯 **【AGY-OS 缓存断崖预警】** 本段已发生 **{cache_drops} 次**前缀缓存归零"
-            f"（累计冷读 **{fresh_k}k Tokens**）。建议收尾后 `/compact` 或换窗，并确认 `AI Credit Overages = Never`。"
         )
 
     m_switches = int(session_info.get("model_switch_count", 0) or 0)
@@ -843,15 +825,12 @@ def handle_post_invocation(
             f"🔀 【AGY-OS 长窗切模预警 (SPEC-34)】检测到当前长会话（{est_k}k Tokens / {total_steps} 步）中途已切换模型/档位 {m_switches} 次，"
             "易击穿前缀缓存导致全量冷读扣额。本提醒不中断执行，后续如需更换模型档位建议直接新开窗口接力。"
         )
-        md_parts.append(
-            f"> 🔀 **【AGY-OS 长窗切模预警】** 当前长会话中途已切模 **{m_switches} 次**（易击穿 Prompt Cache 导致全价重算），"
-            "建议换档位时直接新开窗口。"
-        )
 
     if state_dirty:
         _save_budget_warn_state(
             state_file,
             {
+                "state_version": BUDGET_WARN_STATE_VERSION,
                 "checkpoint_sig": checkpoint_sig,
                 "warned_levels": warned_levels,
                 "warned_flags": warned_flags,
@@ -862,14 +841,12 @@ def handle_post_invocation(
     if not sys_parts:
         return empty_res
 
+    sys_text = "\n\n".join(sys_parts) + "\n\n（请在本轮回复的开头或末尾简明向用户转述上述预警，避免用户错过额度/缓存/换窗提醒。）"
     return {
         "injectSteps": [
             {
                 "systemMessage": {
-                    "systemMessage": "\n\n".join(sys_parts),
-                    "metadata": {
-                        "user_markdown": "\n\n".join(md_parts),
-                    },
+                    "systemMessage": sys_text,
                 }
             }
         ],
@@ -1182,18 +1159,15 @@ def handle_harness_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def handle_model_switch_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """SPEC-40: 选模严重失配即停 PreInvocation 处理器。"""
+    """SPEC-40: 选模严重失配强提醒 PreInvocation 处理器（不打断执行）。"""
     from .model_calibration_gate import build_model_switch_pre_invocation
 
     return build_model_switch_pre_invocation(payload)
 
 
 def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """SPEC-39 + SPEC-40 首步轻量协同 PreInvocation 处理器（先判严重失配即停，再按需提示拓扑）。"""
+    """SPEC-39 + SPEC-40 首步轻量协同 PreInvocation 处理器（先注入选模提醒，再按需提示拓扑；绝不硬停机）。"""
     model_res = handle_model_switch_pre_invocation(payload)
-    if isinstance(model_res, dict) and model_res.get("terminationBehavior") == "terminate":
-        return model_res
-
     harness_res = handle_harness_pre_invocation(payload)
     steps: List[Dict[str, Any]] = []
     if isinstance(model_res, dict):
@@ -1563,7 +1537,7 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
         "网文去AI/精修->Claude Sonnet 5.5(thinking)或Neon+High；复杂排错/PPT/公文->Neon+High；"
         "并发死锁/法条抠字眼->Neon点射Extra，连撞2轮未解/底层架构->Carbon(Medium/High)或Claude Opus 5.5；"
         "百页标书/多模块大重构->Orchestrator(Neon/Carbon)+High；生图/P图->优先内置image-generator(Nano Banana)；"
-        "严重跨2档失配将触发PreInvocation自动即停提醒，轻度仅提示)"
+        "严重跨2档失配将触发PreInvocation强提醒(不打断执行，换不换由人决定)，轻度仅提示)"
     )
     briefing = f"{briefing}\n{model_hint}"
 

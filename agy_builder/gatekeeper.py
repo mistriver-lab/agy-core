@@ -4232,7 +4232,7 @@ def main(argv=None):
             print(f"Stop (跨对话增量记忆同步): {'🟢 已挂载' if res.get('has_stop') else '🔴 未挂载'}")
             pre_mode = res.get("pre_invocation_mode", "legacy" if res.get("has_pre_invocation") else "off")
             if pre_mode == "smart":
-                pre_label = "🟢 已挂载 (SPEC-39/40 首步选模失配即停 + 按需拓扑路由)"
+                pre_label = "🟢 已挂载 (SPEC-39/40 首步选模失配提醒(不打断) + 按需拓扑路由)"
             elif pre_mode == "harness":
                 pre_label = "🟢 已挂载 (SPEC-39 首步按需拓扑路由)"
             elif res.get("has_pre_invocation"):

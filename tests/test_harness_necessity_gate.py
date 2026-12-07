@@ -175,8 +175,8 @@ def test_pre_invocation_payload_contract_and_anti_rigidity_wording():
     step = res["injectSteps"][0]
     sys_msg = step["systemMessage"]["systemMessage"]
     assert any(k in sys_msg for k in ("轻量参考", "自主判断", "不强制"))
-    user_md = step["systemMessage"]["metadata"]["user_markdown"]
-    assert "/boost" in user_md
+    assert "metadata" not in step["systemMessage"]
+    assert "/boost" in sys_msg
 
 
 # ---------------------------------------------------------------------------

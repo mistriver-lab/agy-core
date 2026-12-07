@@ -410,9 +410,9 @@ class ModelSwitchGate:
                 decision = "stop_downgrade"
                 should_stop = True
                 stop_message = (
-                    f"🛑 [选模失配停机·防浪费] 当前模型 `{parsed.raw}` 为 Orchestrator 双脑编排，"
+                    f"⚠️ [选模强提醒·防浪费] 当前模型 `{parsed.raw}` 为 Orchestrator 双脑编排，"
                     f"但本任务属于 {tier}（{domain_profile}），开启 Orchestrator 易反复规划空耗步骤与额度。"
-                    f"请切换为 `{rec_model}`（思考档 `{rec_thinking}`）后再继续。"
+                    f"建议切换为 `{rec_model}`（思考档 `{rec_thinking}`）；本提醒不中断当前执行，是否切换模型由您决定。"
                 )
         elif gap >= 2:
             if inferred_by_workspace_fallback:
@@ -426,8 +426,8 @@ class ModelSwitchGate:
                 decision = "stop_upgrade"
                 should_stop = True
                 stop_message = (
-                    f"🛑 [选模失配停机·防能力不足] 当前模型 `{parsed.raw}` (Rank {parsed.rank}) 能力显著低于本任务所需 {tier} (Rank {rec_rank})，"
-                    f"硬跑易漏条件返工。请先切换至 `{rec_model}`（思考档 `{rec_thinking}`）后再继续。"
+                    f"⚠️ [选模强提醒·防能力不足] 当前模型 `{parsed.raw}` (Rank {parsed.rank}) 能力显著低于本任务所需 {tier} (Rank {rec_rank})，"
+                    f"硬跑易漏条件返工。建议切换至 `{rec_model}`（思考档 `{rec_thinking}`）；本提醒不中断当前执行，是否切换模型由您决定。"
                 )
         elif gap <= -2:
             if domain_profile == "unknown_new_task" or inferred_by_workspace_fallback:
@@ -441,8 +441,8 @@ class ModelSwitchGate:
                 decision = "stop_downgrade"
                 should_stop = True
                 stop_message = (
-                    f"🛑 [选模失配停机·防额度浪费] 当前模型 `{parsed.raw}` (Rank {parsed.rank}) 远超本任务所需 {tier} (Rank {rec_rank})，"
-                    f"属于高配低用浪费池子。请降档切换至 `{rec_model}`（思考档 `{rec_thinking}`）后再继续。"
+                    f"⚠️ [选模强提醒·防额度浪费] 当前模型 `{parsed.raw}` (Rank {parsed.rank}) 远超本任务所需 {tier} (Rank {rec_rank})，"
+                    f"属于高配低用浪费池子。建议降档切换至 `{rec_model}`（思考档 `{rec_thinking}`）；本提醒不中断当前执行，是否切换模型由您决定。"
                 )
         elif gap == 0 and (parsed.is_orchestrator == allow_orch):
             decision = "proceed"
@@ -452,7 +452,8 @@ class ModelSwitchGate:
                 decision = "stop_upgrade" if gap > 0 else "stop_downgrade"
                 should_stop = True
                 stop_message = (
-                    f"🛑 [严格选模切换] 当前 `{parsed.raw}` 与推荐 `{rec_model}`（思考档 `{rec_thinking}`）存在档位差，请切换后再继续。"
+                    f"⚠️ [严格选模提醒] 当前 `{parsed.raw}` 与推荐 `{rec_model}`（思考档 `{rec_thinking}`）存在档位差；"
+                    "本提醒不中断当前执行，是否切换模型由您决定。"
                 )
             else:
                 decision = "advisory"
@@ -587,7 +588,7 @@ def build_model_switch_pre_invocation(
     mode: str = "severe_only",
     registry_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """为 PreInvocation Hook 构建选模失配即停门禁响应（仅新会话首轮严重失配 terminate，老会话中途免硬停）。"""
+    """为 PreInvocation Hook 构建选模提醒响应（绝不返回 terminationBehavior='terminate'；仅注入 systemMessage，不打断执行，换不换由人决定）。"""
     if not isinstance(payload, dict):
         return {}
     try:
@@ -620,15 +621,14 @@ def build_model_switch_pre_invocation(
     if decision.should_stop:
         if established:
             # 老会话中途不强行打断，降级为非阻断顶部提示
-            soft_msg = decision.stop_message.replace("🛑 [选模失配停机", "💡 [选模提示").replace(
-                "后再继续。", "（当前为老会话中途，已免停机放行）。"
+            soft_msg = decision.stop_message.replace("⚠️ [选模强提醒", "💡 [选模提示").replace(
+                "🛑 [选模失配停机", "💡 [选模提示"
             )
             return {
                 "injectSteps": [
                     {
                         "systemMessage": {
-                            "systemMessage": "",
-                            "metadata": {"user_markdown": soft_msg},
+                            "systemMessage": f"{soft_msg}（当前为老会话中途，已免停机放行；请在本轮回复首行简短转述提醒用户，不中断当前任务。）",
                         }
                     }
                 ]
@@ -636,12 +636,11 @@ def build_model_switch_pre_invocation(
         return {
             "injectSteps": [
                 {
-                    "errorMessage": {
-                        "userMessage": decision.stop_message,
+                    "systemMessage": {
+                        "systemMessage": f"{decision.stop_message}（请在本轮回复首行先简短向用户转述此选模提醒，再继续正常执行当前任务，换不换模型由用户决定。）",
                     }
                 }
-            ],
-            "terminationBehavior": "terminate",
+            ]
         }
     if decision.decision == "advisory" and decision.stop_message:
         if established:
@@ -651,8 +650,7 @@ def build_model_switch_pre_invocation(
             "injectSteps": [
                 {
                     "systemMessage": {
-                        "systemMessage": "",
-                        "metadata": {"user_markdown": decision.stop_message},
+                        "systemMessage": f"{decision.stop_message}（请在本轮回复首行简短转述提醒用户。）",
                     }
                 }
             ]
