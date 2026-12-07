@@ -2,17 +2,155 @@
 
 # AGY Core
 
-**Runtime Guardrails, 5-Stage Lifecycle Hooks, Atomic Snapshots & Fork-Scout Substrate for Agentic Coding**  
-**面向 Agentic Coding 工作流的纯标准库运行时护栏、5 阶段生命周期钩子、原子快照与 Fork 侦察底座**
+**Put a physical safety belt on your AI coding agents.**  
+**给 AI 编程助手装上一套看得见、拦得住的“物理级安全带”。**
 
 [![AGY Core CI](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml/badge.svg)](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)
 
-[English](#english) · [中文说明](#中文说明)
+[中文说明](#中文说明) · [English](#english)
 
 </div>
+
+---
+
+<a id="中文说明"></a>
+
+## 中文说明
+
+### 你是不是也遇到过这些 AI 写代码的抓狂瞬间？
+
+用 AI 写几十行小脚本很爽，但一旦拿它写大项目、跑长会话，很快就会遇到 4 个让人血压飙升的坑：
+
+1. **改着改着把原本能跑的代码改崩了**，你想退回 5 分钟前的状态，发现它没帮你做快照；
+2. **报错被它偷偷吞了**：AI 为了让你看到“运行成功”，随手写了一句 `except Exception: pass` 把错误掩盖掉，逻辑其实带着内伤；
+3. **聊到后面突然失忆/爆窗**：上下文越来越长，Token 飞速燃烧，AI 开始重复犯你刚才纠正过的错误；
+4. **口头假装“测试全通过”**：实际根本没跑真机测试，或者挑了个无关脚本跑一下就交差。
+
+**AGY Core 就是从这些真实踩坑里长出来的。**  
+它不靠“求求 AI 遵守提示词”，而是用**纯 Python 标准库（零三方强依赖）**写成了一套硬核运行时底座：把快照备份、异常扫描、Hook 拦截、Token 熔断、跨会话记忆和 Fork 魔改侦察全部变成确定性的代码门禁。
+
+---
+
+### 有没有 AGY Core，差别在哪？
+
+| 常见翻车现场 | 没有护栏（纯靠 Prompt） | 装上 AGY Core 之后 |
+| :--- | :--- | :--- |
+| **AI 偷偷吞异常** | 写了 `except: pass`，程序带着内伤假装正常 | `audit-code` 用 AST 静态扫描直接揪出具体行号并阻断 |
+| **大改把工程改崩** | 只能翻聊天记录手动还原，或者祈祷上次 commit 了 | 每次动作前 `SnapshotManager` 自动打原子快照，随时秒级回退 |
+| **长会话失忆 / 爆 Token** | 聊到 150 步开始胡言乱语、反复烧额度 | `STATE.md` 断点续存 + `Token/Step` 黄红线预警与硬熔断 |
+| **Hook 改挂了弄崩 IDE** | 改坏一行 Hook 脚本，整个客户端工具调用直接瘫痪 | `agy_hook_shim.py` 从受控 `releases/` 快照加载，异常自动 Fail-Open 放行 |
+| **合并别人 Fork 魔改** | 面对几千行 Diff 两眼一抹黑，怕带进对方私有路径 | `fork-inspect` 自动出 AST 符号增删报告 + 揪出硬编码用户路径 |
+
+---
+
+### 30 秒直接上手体验（不需要任何特定 IDE）
+
+哪怕你不用 Antigravity 客户端，只要电脑上有 Python（3.9+），**现在就能拿你手头任意一个现有项目试跑**：
+
+```bash
+# 1. 一行安装（零运行时三方依赖，不污染你现有项目的包环境）
+pip install git+https://github.com/mistriver-lab/agy-core.git
+
+# 2. 进入你的任意项目目录，跑一键新手向导
+cd your-project
+agy-gatekeeper setup --dir .
+```
+
+跑完之后，你会立刻看到类似这样的体检报告（自动建好安全快照 + 顺手扫出隐藏 Bug）：
+
+```text
+================================================================
+🚀 AGY Core Onboarding & Setup Summary
+================================================================
+Target Workspace : /path/to/your-project
+Python / Git     : Python 3.11.9 | git=OK
+Detected Clients : antigravity
+Actions Taken    : create:STATE.md, create:.agents/rules/GEMINI.md, create:baseline_snapshot
+Code Health Scan : 2 issues (2 silent except:pass)
+Global Hooks     : skipped
+----------------------------------------------------------------
+Next Steps (下一步建议):
+  1. Run `agy-gatekeeper audit-code` anytime to catch hidden silent exceptions.
+  2. Run `agy-gatekeeper fork-inspect main <branch>` to inspect forks safely.
+================================================================
+```
+
+想单独查静默异常、或者给代码打个安全备份？直接跑：
+
+```bash
+agy-gatekeeper audit-code          # 扫描项目里隐藏的 except: pass
+agy-gatekeeper fork-inspect main fork_remote/main   # 看懂别人 Fork 分支改了啥
+```
+
+---
+
+### 6 大核心精髓（打开源码看门道）
+
+仓库里包含 **130+ 套跨平台自动化测试**，全部精髓浓缩在下面 6 块能力里：
+
+#### 1. 5 阶段 Fail-Open 生命周期钩子（不怕改坏弄崩客户端）
+```mermaid
+flowchart LR
+    S["SessionStart<br/>自动恢复 STATE.md 与基线"] --> PI["PreInvocation<br/>选模校准与预算检查"]
+    PI --> PT["PreToolUse<br/>高危命令/大文件读图拦截"]
+    PT --> PO["PostInvocation<br/>轨迹审计与跨窗记忆同步"]
+    PO --> ST["Stop<br/>变更回归验证与状态瘦身"]
+```
+- 核心入口：[global_hook_engine.py](agy_builder/global_hook_engine.py) 与零依赖垫片 [agy_hook_shim.py](agy_builder/agy_hook_shim.py)
+- 亮点：运行期从 `~/.gemini/antigravity/runtime/releases/<current.txt>` 加载受控快照，**你平时在开发目录改代码，绝对不会把正在使用的 IDE 窗口搞瘫痪**；万一垫片遇到极端异常，自动记录日志并 Fail-Open 放行。
+
+#### 2. 反虚伪代码审计与智能分层测试（拒绝“假满绿”）
+- 核心模块：[anti_hypocrisy.py](agy_builder/anti_hypocrisy.py)、[gatekeeper.py](agy_builder/gatekeeper.py)、[test_impact_analyzer.py](agy_builder/test_impact_analyzer.py)
+- 亮点：基于 Python AST 静态抓出静默异常吞噬；改代码后结合影响面分析（TTIA）精准挑选受波及测试套件真机运行，生成带耗时与真实通过数的防伪结果。
+
+#### 3. 跨进程文件锁与秒级原子快照（多窗口并发不打架）
+- 核心模块：[file_lock.py](agy_builder/file_lock.py)、[atomic_fs.py](agy_builder/atomic_fs.py)、[snapshot_manager.py](agy_builder/snapshot_manager.py)
+- 亮点：纯标准库实现的 Windows + POSIX 跨进程文件锁（带 PID 存活探测与 Token 校验），支持多窗口同时工作而不写花共享状态；重大操作前秒级打快照，支持一键原子回退。
+
+#### 4. `STATE.md` 跨会话记忆与 Token 防爆守卫
+- 核心模块：[state_manager.py](agy_builder/state_manager.py)、[session_memory.py](agy_builder/session_memory.py)、[context_budget.py](agy_builder/context_budget.py)、[token_patrol.py](agy_builder/token_patrol.py)
+- 亮点：只统计活跃上下文窗口的真实水位，防死循环、防连续无意义重试、防直接整读超大文档/多图爆窗；新开对话窗口自动注入上个窗口的焦点、决策与踩坑约束。
+
+#### 5. 选模校准与智能体轨迹评测
+- 核心模块：[model_calibration_gate.py](agy_builder/model_calibration_gate.py)、[harness_router.py](agy_builder/harness_router.py)、[trajectory_evaluator.py](agy_builder/trajectory_evaluator.py)
+- 亮点：根据任务复杂度（改错别字 vs 底层并发重构）做轻量模型档位提醒，并支持对智能体工具调用轨迹做偏序 DAG 与黄金用例断言。
+
+#### 6. Fork 魔改侦察与公版脱敏同步（为社区共建而生）
+- 核心模块：[fork_scout.py](agy_builder/fork_scout.py)、[opensource_sync.py](agy_builder/opensource_sync.py)
+- 亮点：别人 Fork 魔改了你的项目？用 `fork-inspect` 一键生成 AST 符号级变更摘要 + 硬编码隐私路径检测，还能用 `git worktree` 在沙箱里零污染试跑，好功能直接无损提取合入。
+
+---
+
+### 给开发者与魔改者的地图
+
+```text
+agy-core/
+├── agy/                  # 顶层统一系统 API（一行 import agy）
+├── agy_builder/          # 全部核心引擎（Hook、门禁、锁、快照、ForkScout、向导）
+├── scripts/              # Git Hooks 与独立守护/审计脚本
+├── .agents/              # 精简规则、子代理配置与默认 hooks.json
+├── tests/                # 130+ 套跨平台自动化单测（Ubuntu + Windows CI 全绿）
+├── pyproject.toml        # PEP 621 标准打包配置
+├── CONTRIBUTING.md       # 贡献与模块化扩展指南
+└── LICENSE               # MIT License
+```
+
+- **本地开发安装**：
+  ```bash
+  git clone https://github.com/mistriver-lab/agy-core.git
+  cd agy-core
+  pip install -e ".[dev]"
+  pytest -m "not slow and not real_bus" -q
+  ```
+- **想接入客户端全局 Hook**：
+  ```bash
+  python -m agy_builder.gatekeeper setup --install-hooks   # 自动备份原有 hooks.json 为 .bak
+  python -m agy_builder.gatekeeper hook-release            # 跑通 Hook 门禁并原子发布快照
+  ```
+- **参与共建**：欢迎直接提 Issue 吐槽或发 PR，或者贴出你的 Fork 分支！所有 PR 都会在 GitHub Actions 双平台自动验货。
 
 ---
 
@@ -22,127 +160,66 @@
 
 ### Why AGY Core?
 
-Long-running AI coding sessions often fail in predictable ways: context bloat, silent exception swallowing (`except: pass`), broken concurrent writes, or unverified "pass" claims. **AGY Core** turns soft prompt rules into deterministic, zero-dependency Python runtime guardrails.
+Using AI to write a 30-line script is effortless. Using AI to build and maintain real projects over long sessions quickly hits 4 painful walls:
 
-### 5-Stage Fail-Open Hook Architecture
+1. **Broken code with no safety net**: The agent edits 8 files, breaks something subtle, and you have no clean snapshot to roll back to.
+2. **Silent `except: pass` lies**: To make a script "stop crashing," the agent swallows exceptions silently and reports everything is working.
+3. **Context bloat & amnesia**: Long conversations burn tokens, hit context cliffs, and forget architectural decisions you made 20 turns ago.
+4. **Unverified "all tests passed" claims**: The agent skips real test execution or modifies files without running regression checks.
 
-```mermaid
-flowchart LR
-    S["SessionStart<br/>Restore STATE.md & snapshot"] --> PI["PreInvocation<br/>Model tier & budget check"]
-    PI --> PT["PreToolUse<br/>Block unsafe cmds & bloat"]
-    PT --> PO["PostInvocation<br/>Audit & memory sync"]
-    PO --> ST["Stop<br/>Verify & auto-compact"]
-```
+**AGY Core** turns soft prompt guidelines into **deterministic, zero-dependency Python runtime guardrails** (pure standard library, cross-platform Windows + POSIX).
 
-- **Fail-Open Isolation (`agy_hook_shim.py`)**: Executes from atomic release snapshots (`~/.gemini/antigravity/runtime/releases/`) so dev edits never brick active IDE sessions.
-- **Cross-Platform Primitives**: Pure stdlib `file_lock` (Windows + POSIX), `atomic_fs`, unified `SubstratePaths`, and `fast_json`.
-- **AST Anti-Hypocrisy Gate (`audit-code`)**: Statically catches silent exception swallowing (`except: pass`) and syntax errors.
-- **Snapshot & Instant Rollback (`snapshot_manager.py`)**: Atomic file-level checkpoints before refactors or upgrades.
-- **Fork Scout (`fork_scout.py`)**: Inspect community forks via Git diff + AST symbol delta, test in isolated `git worktree` sandboxes, and cherry-pick cleanly.
+### Without vs. With AGY Core
 
-### Core CLI Toolbox
+| Pain Point | Prompt-Only Agent | With AGY Core |
+| :--- | :--- | :--- |
+| **Silent exception swallowing** | `except: pass` hides real bugs | `audit-code` catches exact file & line via Python AST |
+| **Risky refactors** | Manual undo across chat history | Atomic `SnapshotManager` checkpoints & instant rollback |
+| **Context bloat / multi-session races** | Conflicting state edits & forgotten constraints | Cross-process `file_lock` + `STATE.md` continuity + token budget breakers |
+| **Broken hook scripts** | One bad edit bricks IDE tool calls | Fail-open `agy_hook_shim.py` runs from isolated `runtime/releases/` |
+| **Adopting community forks** | Reading huge diffs blindly | `fork-inspect` outputs AST symbol deltas + hardcoded-path warnings |
 
-| Command | Purpose |
-| :--- | :--- |
-| `python -m agy_builder.gatekeeper audit-code` | AST scan for silent exception swallowing & syntax issues |
-| `python -m agy_builder.gatekeeper hook-release` | Test & atomically publish hooks to `runtime/releases/` |
-| `python -m agy_builder.gatekeeper fork-inspect main <ref>` | AST symbol diff + hardcoded path check on any fork branch |
-| `python -m agy_builder.gatekeeper verify` | Run tiered smoke & impact-analyzed verification |
+### 30-Second Quick Start (Works on Any Python Project)
 
-### Quick Start (30 Seconds, Any Python Project)
-
-You don't need any specific IDE or complex config to try **AGY Core** on an existing project:
+No specific IDE required—try it on any existing codebase in 30 seconds:
 
 ```bash
-# Option A: Install directly via pip / uv (no clone needed)
 pip install git+https://github.com/mistriver-lab/agy-core.git
-
-# Run the onboarding wizard in your project (probes env, creates baseline snapshot, scans hidden issues)
+cd your-project
 agy-gatekeeper setup --dir .
-
-# Or scan any codebase for silent exception swallowing (`except: pass`)
-agy-gatekeeper audit-code
 ```
 
-For contributors / full local dev:
+You get an immediate workspace health check, baseline snapshot, and silent-exception scan:
+
+```text
+================================================================
+🚀 AGY Core Onboarding & Setup Summary
+================================================================
+Target Workspace : /path/to/your-project
+Python / Git     : Python 3.11.9 | git=OK
+Detected Clients : antigravity
+Actions Taken    : create:STATE.md, create:.agents/rules/GEMINI.md, create:baseline_snapshot
+Code Health Scan : 2 issues (2 silent except:pass)
+Global Hooks     : skipped
+================================================================
+```
+
+### 6 Core Pillars
+
+1. **5-Stage Fail-Open Lifecycle Hooks** ([global_hook_engine.py](agy_builder/global_hook_engine.py), [agy_hook_shim.py](agy_builder/agy_hook_shim.py)): `SessionStart`, `PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop` hooks loaded from atomic release snapshots.
+2. **AST Anti-Hypocrisy & Impact-Analyzed Testing** ([anti_hypocrisy.py](agy_builder/anti_hypocrisy.py), [gatekeeper.py](agy_builder/gatekeeper.py), [test_impact_analyzer.py](agy_builder/test_impact_analyzer.py)): Blocks silent `except: pass` and runs targeted verification suites.
+3. **Cross-Process Locks & Atomic Snapshots** ([file_lock.py](agy_builder/file_lock.py), [atomic_fs.py](agy_builder/atomic_fs.py), [snapshot_manager.py](agy_builder/snapshot_manager.py)): Safe concurrent state updates and instant rollback.
+4. **Cross-Session Continuity & Token Guard** ([state_manager.py](agy_builder/state_manager.py), [session_memory.py](agy_builder/session_memory.py), [context_budget.py](agy_builder/context_budget.py)): Keeps active context lean and preserves decisions across windows.
+5. **Model Calibration & Trajectory Evaluation** ([model_calibration_gate.py](agy_builder/model_calibration_gate.py), [trajectory_evaluator.py](agy_builder/trajectory_evaluator.py)): Right-sizes model/thinking tiers and validates tool-call trajectories.
+6. **Fork Scout & Clean Open-Source Sync** ([fork_scout.py](agy_builder/fork_scout.py), [opensource_sync.py](agy_builder/opensource_sync.py)): Inspects fork branches via AST diff + `git worktree` sandboxes so community improvements can be safely extracted.
+
+### Contributor Setup & License
 
 ```bash
 git clone https://github.com/mistriver-lab/agy-core.git
 cd agy-core
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -m "not slow and not real_bus" -q
 ```
 
----
-
-<a id="中文说明"></a>
-
-## 中文说明
-
-### 为什么需要 AGY Core？
-
-长程 AI 编程会话最容易在几个地方失控：**上下文膨胀爆窗、静默吞异常（`except: pass`）掩盖内伤、多会话并发写坏状态、以及“口头宣称测试通过”的虚假交付**。  
-**AGY Core** 把这些容易被模型忽略的软规范，固化为**零三方依赖、纯 Python 标准库驱动的物理级硬护栏**。
-
-### 核心能力一览
-
-- **5 阶段 Fail-Open 生命周期钩子**：覆盖 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostInvocation`、`Stop`，通过独立垫片 [agy_hook_shim.py](agy_builder/agy_hook_shim.py) 从受控快照加载，开发改代码绝不弄崩正在运行的客户端窗口。
-- **跨平台底层原语**：纯标准库跨进程文件锁（`file_lock.py`）、原子写入（`atomic_fs.py`）、统一路径真值源（`substrate_paths.py`）。
-- **AST 反虚伪与防泄漏门禁**：静态拦截 `except: pass` 与个人路径硬编码。
-- **版本快照与秒级回退**：重构或升级前自动建基线快照，异常时秒级原子回滚。
-- **Fork 魔改侦察（`fork_scout.py`）**：对任意社区 Fork 分支生成 AST 符号级增删摘要与硬编码风险雷达，配合 `git worktree` 沙箱零污染试跑与精准提取。
-
-### 30 秒极简上手（任意 Python 项目零配置体验）
-
-不需要特定客户端或复杂配置，在任意现有项目目录下跑两条命令即可立刻体检和加安全快照：
-
-```bash
-# 1. 直接安装（无需手动 clone）
-pip install git+https://github.com/mistriver-lab/agy-core.git
-
-# 2. 在你的项目目录运行一键向导（探测环境 + 建基线快照 + 扫出隐藏的 except: pass 隐患）
-agy-gatekeeper setup --dir .
-
-# 3. 随时单独执行 AST 反虚伪代码体检
-agy-gatekeeper audit-code
-```
-
-### 常用命令速查（进阶与协同）
-
-```bash
-# 1. 克隆并安装完整开发环境（零运行时三方依赖）
-git clone https://github.com/mistriver-lab/agy-core.git
-cd agy-core
-pip install -e ".[dev]"
-
-# 2. 侦察他人 Fork 魔改差异（AST 符号增量 + 硬编码检测）
-python -m agy_builder.gatekeeper fork-inspect main fork_remote/main
-
-# 3. 门禁验货并原子发布本地 Hook 运行时快照（已有 hooks.json 会自动备份）
-python -m agy_builder.gatekeeper setup --install-hooks
-python -m agy_builder.gatekeeper hook-release
-```
-
-### 目录结构
-
-```text
-agy-core/
-├── agy/                  # 统一顶层系统 API (import agy)
-├── agy_builder/          # Hook 引擎、门禁、锁、快照、ForkScout、导出器
-├── scripts/              # Git Hooks 与独立审计/守护脚本
-├── .agents/              # 默认精简规则、子代理模板与 hooks.json
-├── tests/                # 跨平台自动化测试套件
-├── pyproject.toml        # PEP 621 标准打包配置
-├── CONTRIBUTING.md       # 贡献与模块化扩展指南
-└── LICENSE               # MIT License
-```
-
-### 参与贡献与魔改共建
-
-欢迎提交 Issue 或 Pull Request！详见 [CONTRIBUTING.md](CONTRIBUTING.md)。  
-所有 PR 均会在 GitHub Actions（Ubuntu + Windows × Python 3.11 / 3.12）自动运行 `audit-code`、可移植性防泄漏检查与核心单测。
-
-**License**: MIT — see [LICENSE](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for modular extension rules. Licensed under [MIT](LICENSE).
