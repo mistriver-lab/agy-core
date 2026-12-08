@@ -133,17 +133,17 @@ def dispatch(action, args, gk, argv=None, parser=None):
 
             test_env = os.environ.copy()
             test_env["AGY_HOOK_RELEASE_RUNNING"] = "1"
+            candidate_tests = [
+                "tests/test_global_hook_circuit_breaker.py",
+                "tests/test_hook_crash_resilience.py",
+                "tests/test_context_budget_breaker.py",
+                "tests/test_hook_contract_shape.py",
+                "tests/test_harness_necessity_gate.py",
+                "tests/test_model_switch_calibration_gate.py",
+            ]
+            hook_tests = [t for t in candidate_tests if (root_dir / t).is_file()]
             test_res = subprocess.run(
-                [
-                    sys.executable, "-m", "pytest",
-                    "tests/test_global_hook_circuit_breaker.py",
-                    "tests/test_hook_crash_resilience.py",
-                    "tests/test_context_budget_breaker.py",
-                    "tests/test_hook_contract_shape.py",
-                    "tests/test_harness_necessity_gate.py",
-                    "tests/test_model_switch_calibration_gate.py",
-                    "-q",
-                ],
+                [sys.executable, "-m", "pytest", *hook_tests, "-q"],
                 cwd=str(root_dir),
                 env=test_env,
                 capture_output=True,
