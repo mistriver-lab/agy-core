@@ -13,6 +13,9 @@ from agy_builder.templates_registry import AVAILABLE_SKILLS, AVAILABLE_RULES, PR
 from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.subagent_manager import SubagentManager, DEFAULT_SUBAGENTS
 
+import pytest
+pytestmark = pytest.mark.slow
+
 class TestAdaptive38Upgrade(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp(prefix='agy_38_test_')

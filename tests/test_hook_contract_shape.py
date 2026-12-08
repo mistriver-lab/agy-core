@@ -1,4 +1,5 @@
 """SessionStart 焦点行内嵌 '待办:' 拆分回归 + 官方 Flat/嵌套契约校验。"""
+from pathlib import Path
 from agy_builder.global_hook_engine import generate_global_hooks_config, handle_session_start
 
 
@@ -83,3 +84,68 @@ def test_pre_tool_use_step_idx_and_read_file_contract(tmp_path):
         },
     })
     assert res_read_transcript["decision"] == "deny"
+
+
+def test_stop_sync_updates_state_md_auto_recent_block_idempotently(tmp_path: Path):
+    import json
+    from agy_builder.global_hook_engine import _sync_state_md_from_handover
+
+    state_file = tmp_path / "STATE.md"
+    state_file.write_text(
+        "# 项目状态\n- **最后活跃时间**：`2026-11-20 16:15:30`\n\n## 当前焦点\n`旧焦点`\n",
+        encoding="utf-8",
+    )
+    mem_dir = tmp_path / ".agents" / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    handover_file = mem_dir / "latest_handover.json"
+    handover_file.write_text(
+        json.dumps(
+            {
+                "latest_cid": "51848dc1-0676-47be-8c66-9a58f496d43b",
+                "updated_at": 1796693616.0,
+                "handover": {
+                    "evolution_goal": "完成转分包检查培训提取",
+                    "in_flight_anchors": {
+                        "modified_files": [
+                            "c:\\repo\\a.md",
+                            "c:\\repo\\b.py",
+                        ]
+                    },
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    assert _sync_state_md_from_handover(tmp_path) is True
+    content1 = state_file.read_text(encoding="utf-8")
+    assert "2026-11-20 16:15:30" not in content1
+    assert content1.count("<!-- AGY_AUTO_RECENT_START -->") == 1
+    assert "完成转分包检查培训提取" in content1
+    assert "a.md, b.py" in content1
+
+    # 无新变更再次调用应幂等返回 False
+    assert _sync_state_md_from_handover(tmp_path) is False
+
+    # 更新最新焦点后应原地替换，且标记块仍只出现 1 次
+    handover_file.write_text(
+        json.dumps(
+            {
+                "latest_cid": "51848dc1-0676-47be-8c66-9a58f496d43b",
+                "updated_at": 1796693700.0,
+                "handover": {
+                    "evolution_goal": "补齐冒烟测试收尾",
+                    "in_flight_anchors": {"modified_files": ["c:\\repo\\c.py"]},
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert _sync_state_md_from_handover(tmp_path) is True
+    content2 = state_file.read_text(encoding="utf-8")
+    assert content2.count("<!-- AGY_AUTO_RECENT_START -->") == 1
+    assert "补齐冒烟测试收尾" in content2
+    assert "c.py" in content2
+    assert "完成转分包检查培训提取" not in content2

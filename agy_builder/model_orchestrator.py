@@ -10,6 +10,7 @@ Antigravity 2.0 Dual-Model Orchestrator & Client Radar (反重力双模型智能
 
 import os
 import re
+import json
 import math
 import logging
 from pathlib import Path
@@ -17,23 +18,66 @@ from typing import Dict, Any, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+
+def _load_model_catalog_data() -> Dict[str, Any]:
+    """加载公版 model_catalog.json 并可选叠加个人私有领域词覆盖。"""
+    catalog: Dict[str, Any] = {}
+    catalog_path = Path(__file__).resolve().parent / "model_catalog.json"
+    try:
+        if catalog_path.is_file():
+            data = json.loads(catalog_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                catalog = data
+    except (OSError, ValueError) as exc:
+        logger.debug("加载 model_catalog.json 失败: %s", exc)
+
+    override_path = Path.home() / ".gemini" / "antigravity" / "knowledge" / "private_domain_overrides.json"
+    try:
+        if override_path.is_file():
+            ov = json.loads(override_path.read_text(encoding="utf-8"))
+            if isinstance(ov, dict):
+                ov_kw = ov.get("tier_keywords")
+                if isinstance(ov_kw, dict):
+                    base_kw = catalog.setdefault("tier_keywords", {})
+                    for tier, kws in ov_kw.items():
+                        if isinstance(kws, list):
+                            existing = list(base_kw.get(tier, []))
+                            for kw in kws:
+                                if isinstance(kw, str) and kw and kw not in existing:
+                                    existing.append(kw)
+                            base_kw[tier] = existing
+    except (OSError, ValueError) as exc:
+        logger.debug("加载 private_domain_overrides.json 失败: %s", exc)
+    return catalog
+
+
+_MODEL_CATALOG = _load_model_catalog_data()
+_CATALOG_MODELS = _MODEL_CATALOG.get("models") if isinstance(_MODEL_CATALOG.get("models"), dict) else {}
+_CATALOG_TIER_KW = _MODEL_CATALOG.get("tier_keywords") if isinstance(_MODEL_CATALOG.get("tier_keywords"), dict) else {}
+
+
 class ModelType:
+    # Legacy aliases preserved for backward-compatibility with existing specs/tests
     GEMINI_38 = "Gemini 3.8 Flash/Pro"
     CLAUDE_46 = "Claude 4.6"
-    CLAUDE_SONNET_55 = "Claude Sonnet 5.5 (thinking)"
-    CLAUDE_OPUS_55 = "Claude Opus 5.5 (thinking)"
     COOPERATIVE = "Gemini 3.8 + Claude 4.6 (双模接力)"
     GEMINI_4 = "Gemini 4 (High)"
     GEMINI_4_38_HYBRID = "Gemini 4 (刀刃决策) + Gemini 3.8 (高频执行)"
-    G4_HYDROGEN_LOW = "Gemini 4 Hydrogen (Low)"
-    G4_HYDROGEN_MED = "Gemini 4 Hydrogen (Medium)"
-    G4_HYDROGEN_EXTRA = "Gemini 4 Hydrogen (Extra)"
     G4_ARGON_POOL = "Gemini 4 Argon (已合并主池·11/30退役)"
-    G4_NEON_MED = "Gemini 4 Neon (Medium)"
-    G4_NEON_HIGH = "Gemini 4 Neon (High / Extra)"
-    G4_CARBON_MED = "Gemini 4 Carbon (Medium)"
-    G4_ORCHESTRATOR = "Orchestrator (Neon / Carbon)"
-    NANO_BANANA_DUAL = "Antigravity 内置 image-generator (Nano Banana 内核) | 随手P图可选 Gemini App 2.1+Pro"
+    # Active catalog models
+    CLAUDE_SONNET_55 = _CATALOG_MODELS.get("CLAUDE_SONNET_55", "Claude Sonnet 5.5 (thinking)")
+    CLAUDE_OPUS_55 = _CATALOG_MODELS.get("CLAUDE_OPUS_55", "Claude Opus 5.5 (thinking)")
+    G4_HYDROGEN_LOW = _CATALOG_MODELS.get("G4_HYDROGEN_LOW", "Gemini 4 Hydrogen (Low)")
+    G4_HYDROGEN_MED = _CATALOG_MODELS.get("G4_HYDROGEN_MED", "Gemini 4 Hydrogen (Medium)")
+    G4_HYDROGEN_EXTRA = _CATALOG_MODELS.get("G4_HYDROGEN_EXTRA", "Gemini 4 Hydrogen (Extra)")
+    G4_NEON_MED = _CATALOG_MODELS.get("G4_NEON_MED", "Gemini 4 Neon (Medium)")
+    G4_NEON_HIGH = _CATALOG_MODELS.get("G4_NEON_HIGH", "Gemini 4 Neon (High / Extra)")
+    G4_CARBON_MED = _CATALOG_MODELS.get("G4_CARBON_MED", "Gemini 4 Carbon (Medium)")
+    G4_ORCHESTRATOR = _CATALOG_MODELS.get("G4_ORCHESTRATOR", "Orchestrator (Neon / Carbon)")
+    NANO_BANANA_DUAL = _CATALOG_MODELS.get(
+        "NANO_BANANA_DUAL",
+        "Antigravity 内置 image-generator (Nano Banana 内核) | 随手P图可选 Gemini App 2.1+Pro",
+    )
 
 
 class ModelOrchestrator:
@@ -94,14 +138,14 @@ class ModelOrchestrator:
             "backup_models": ["Gemini 4 Neon (Low)"],
             "thinking_level": "low",
             "allow_orchestrator": False,
-            "keywords": [
+            "keywords": list(_CATALOG_TIER_KW.get("L1") or [
                 "改字", "改日期", "改人名", "改金额", "微调", "纯转格式", "图片瘦身",
                 "压缩包合并", "按人名对账", "单人pdf", "简单判断题", "初筛",
                 "压图", "替换图片", "改标题", "查错别字", "格式初检",
                 "翻译", "摘要", "总结要点", "提炼要点", "查命令", "解释报错",
                 "报错什么意思", "批量重命名", "请假条", "简短回复", "微信回复",
                 "日常问答", "改错别字", "转pdf", "转word", "转格式",
-            ],
+            ]),
             "anti_overkill_tip": "禁开 Orchestrator 与 High 档，单模型 1~3 步秒完。",
             "safety_net": "依托确定性脚本与局部字节级替换，判断题若置信度 <90% 强制首行亮黄灯提示切 Neon 复核。",
         },
@@ -111,14 +155,13 @@ class ModelOrchestrator:
             "backup_models": ["Gemini 4 Neon (Medium)", "Gemini 4 Hydrogen (High)"],
             "thinking_level": "medium",
             "allow_orchestrator": False,
-            "keywords": [
-                "处罚通知单", "违章处罚通知单", "清退通知单", "人员清退", "安全教育卡",
+            "keywords": list(_CATALOG_TIER_KW.get("L2") or [
                 "塞签名", "签字图片", "填表", "花名册", "安全管理协议", "操作手册",
                 "sop", "表格提取", "excel清洗", "通知单", "签字图", "台账",
                 "整改通知单", "整改回复", "自我检讨", "检讨书", "登记表", "申请表",
                 "单页表格", "写个脚本", "小脚本", "补单测", "加单测", "修个bug",
                 "修bug", "常规周报",
-            ],
+            ]),
             "anti_overkill_tip": (
                 "⚠️ 严禁开启 Orchestrator (Neon/Carbon)！实测单页表单开 Orchestrator 易反复进出 Plan 膨胀至 150+ 步；"
                 "用单模型 Hydrogen (Medium) 10~15 步即可收工（复杂单文件脚本可备选 Gemini 4 Neon (Medium)）。"
@@ -134,12 +177,12 @@ class ModelOrchestrator:
             "backup_models": ["Gemini 4 Neon (Extra)", ModelType.G4_CARBON_MED, ModelType.CLAUDE_46],
             "thinking_level": "high",
             "allow_orchestrator": False,
-            "keywords": [
+            "keywords": list(_CATALOG_TIER_KW.get("L3") or [
                 "例会纪要", "降维重铸", "三级责任", "做ppt", "幻灯片", "原生矢量",
                 "复杂公文", "汇报材料", "陷阱判断题", "多条件推理", "法条抠字眼", "长文重构",
                 "制度方案", "架构设计", "深度审查", "根因排查", "并发死锁", "状态机",
                 "竞态", "数学证明", "逻辑悖论", "安规核对", "条规裁决", "一直报错解不出", "两次没解",
-            ],
+            ]),
             "anti_overkill_tip": (
                 "常规 L3 由单模型 Neon (High) 直出即可，免去 Orchestrator 双阶段切换耗时（比 Carbon 省约 32% 额度）；"
                 "仅在极端安全审计、底层架构定调或 Neon Extra 连撞 2 轮未解时点射 Carbon (Medium，无 Extra 档、慎开 High)；"
@@ -153,10 +196,10 @@ class ModelOrchestrator:
             "backup_models": ["Orchestrator (Neon)", "Orchestrator (Carbon)", "Gemini 4 Neon (High)", "Gemini 4 Carbon (Medium)"],
             "thinking_level": "high",
             "allow_orchestrator": True,
-            "keywords": [
+            "keywords": list(_CATALOG_TIER_KW.get("L4") or [
                 "深度体检", "标书审计", "投标文件", "交叉反证", "全书重构",
                 "总分册", "全量审计", "多模块重构", "底层重写", "百页标书", "百页文档", "架构重构",
-            ],
+            ]),
             "anti_overkill_tip": "仅限百页文档两阶段体检或多模块工程启用；若遇 Orchestrator 报 503 No capacity，立即切回单模型 Gemini 4 Neon (High) 或 Hydrogen (High) 防卡死。",
             "safety_net": "Stage-1 确定性机扫 + Stage-2 跨层交叉反证双保险，Hydrogen 负责高频执行，Neon/Carbon 负责规划复盘（比纯 Carbon 省约 24% 额度）。",
         },
@@ -170,12 +213,12 @@ class ModelOrchestrator:
             ],
             "thinking_level": "low",
             "allow_orchestrator": False,
-            "keywords": [
+            "keywords": list(_CATALOG_TIER_KW.get("IMG") or [
                 "p图", "修图", "抠图", "换背景", "去水印", "局部重绘",
                 "遮罩", "生成图片", "海报配图", "nano banana",
                 "生图", "画图", "画一张", "图像生成", "生成插图", "生成封面",
                 "生成配图", "封面图", "ui原型", "原型图", "架构图", "信息图",
-            ],
+            ]),
             "anti_overkill_tip": (
                 "工程内生图/配图/UI原型/架构图/批量修图直接留在 Antigravity：主对话用 Hydrogen (Low/Medium) "
                 "写提示词并派发内置 image-generator 子代理（Nano Banana 内核，自动落盘到本地），禁开 Orchestrator/Neon；"

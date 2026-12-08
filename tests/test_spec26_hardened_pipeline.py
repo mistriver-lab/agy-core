@@ -22,6 +22,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+pytestmark = pytest.mark.slow
+
 
 class TestSpec26HardenedPipeline(unittest.TestCase):
     def setUp(self):

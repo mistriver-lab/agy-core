@@ -44,6 +44,11 @@ class FlylineOrganizer:
             return ts_val / 1000.0 if ts_val > 1e11 else float(ts_val)
         if isinstance(ts_val, str) and ts_val.strip():
             s = ts_val.strip()
+            try:
+                iso_s = s[:-1] + "+00:00" if s.endswith("Z") else s
+                return datetime.fromisoformat(iso_s).timestamp()
+            except ValueError:  # intentional: ISO 时间戳解析失败时继续尝试常见备选格式
+                pass
             for fmt in (
                 "%Y-%m-%d %H:%M:%S",
                 "%Y-%m-%dT%H:%M:%S",

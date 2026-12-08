@@ -16,6 +16,9 @@ from agy_builder.templates_registry import AVAILABLE_SKILLS, LEGACY_GENERIC_SKIL
 from agy_builder.upgrader import ProjectUpgrader
 
 
+
+import pytest
+pytestmark = pytest.mark.fleet
 def test_agy_facade_backward_compatible_contract():
     """锁死 agy 顶层公开 API 出口与核心函数参数签名，防止重构破坏下游项目"""
     required_exports = {

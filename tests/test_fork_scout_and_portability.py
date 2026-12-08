@@ -10,6 +10,9 @@ from agy_builder.fork_scout import (
 from agy_builder.opensource_sync import PRIVATE_VERTICAL_MODULES
 from agy_builder.substrate_paths import default_desktop_dir, default_substrate_root
 
+import pytest
+pytestmark = pytest.mark.slow
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 

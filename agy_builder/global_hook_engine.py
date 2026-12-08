@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Tuple, Union
 
 logger = logging.getLogger("GlobalHookEngine")
 
@@ -33,7 +33,7 @@ MODEL_SWITCH_WARN_THRESHOLD = 3
 MODEL_SWITCH_MIN_CONTEXT_K = 40.0
 MODEL_SWITCH_MIN_STEPS = 30
 
-_HEAVY_HIGH_MODEL_RE = re.compile(r"(?:carbon[^a-z0-9]*high|opus.*high)", re.IGNORECASE)
+_HEAVY_HIGH_MODEL_RE = re.compile(r"(?:carbon[^a-z0-9]*(?:high|extra|xhigh)|opus(?![^a-z0-9]*(?:low|medium)))", re.IGNORECASE)
 _SOURCE_CODE_EXTS = {
     ".py", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".go", ".rs", ".java", ".kt", ".kts", ".c", ".cc", ".cpp", ".h", ".hpp",
@@ -50,6 +50,36 @@ _READONLY_CMD_PREFIXES = (
 )
 _SHOWING_LINES_TOTAL_RE = re.compile(r"Showing lines\s+1-\d+\s+of\s+(\d+)", re.IGNORECASE)
 _MODEL_SELECTION_RE = re.compile(r"Model Selection` from .*? to ([^.\n<]+)")
+
+
+def _norm_model_key(raw: str) -> str:
+    """规范化模型名称以便 USER_INPUT 与 PLANNER_RESPONSE 跨格式一致比对。"""
+    return re.sub(r"[\s()\-_]+", "-", str(raw or "").strip().lower()).strip("-")
+
+
+def _extract_usage_tokens(entry: Dict[str, Any]) -> Tuple[int, int]:
+    """从顶层或嵌套 usage/usageMetadata 中提取 (input_tokens, cache_read_tokens)。"""
+    inp = int(entry.get("input_tokens") or 0)
+    cache = int(entry.get("cache_read_tokens") or entry.get("cache_read_input_tokens") or 0)
+    if inp == 0 or cache == 0:
+        for container_key in ("usage", "usageMetadata", "usage_metadata"):
+            sub = entry.get(container_key)
+            if isinstance(sub, dict):
+                if inp == 0:
+                    inp = int(
+                        sub.get("input_tokens")
+                        or sub.get("promptTokenCount")
+                        or sub.get("prompt_tokens")
+                        or 0
+                    )
+                if cache == 0:
+                    cache = int(
+                        sub.get("cache_read_tokens")
+                        or sub.get("cache_read_input_tokens")
+                        or sub.get("cachedContentTokenCount")
+                        or 0
+                    )
+    return inp, cache
 _ALL_SOFT_WARN_FLAGS = (
     "image_read_warn",
     "heavy_readonly_warn",
@@ -57,7 +87,7 @@ _ALL_SOFT_WARN_FLAGS = (
     "cache_drop_warn",
     "model_switch_warn",
 )
-BUDGET_WARN_STATE_VERSION = 2
+BUDGET_WARN_STATE_VERSION = 3
 
 
 def _unquote_arg(val: Any) -> str:
@@ -319,11 +349,197 @@ class SessionBudgetProber:
                 return candidate_default
         return None
 
+    def _scan_entries_delta(
+        self,
+        raw_lines: List[bytes],
+        acc: Dict[str, Any],
+        is_full_active_scan: bool = True,
+    ) -> None:
+        """单遍扫描增量轨迹行，同步更新 token 估算与各项运行时指标。"""
+        seen_plan_prefixes = set(acc.get("seen_plan_prefixes") or [])
+        est_parts: List[str] = []
+        prev_ts: Optional[float] = acc.get("prev_ts")
+        active_model: str = acc.get("active_model", "")
+        last_planner_model: str = acc.get("last_planner_model", "")
+        planner_resp_seen: int = int(acc.get("planner_resp_seen", 0) or 0)
+        heavy_readonly_streak: int = int(acc.get("heavy_readonly_streak", 0) or 0)
+        total_steps: int = int(acc.get("total_steps", 0) or 0)
+        total_tool_calls: int = int(acc.get("total_tool_calls", 0) or 0)
+        image_read_count: int = int(acc.get("image_read_count", 0) or 0)
+        media_0_read_count: int = int(acc.get("media_0_read_count", 0) or 0)
+        planner_tool_turns: int = int(acc.get("planner_tool_turns", 0) or 0)
+        single_tool_turns: int = int(acc.get("single_tool_turns", 0) or 0)
+        cache_expiry_gaps_over_60s: int = int(acc.get("cache_expiry_gaps_over_60s", 0) or 0)
+        cache_drop_events: int = int(acc.get("cache_drop_events", 0) or 0)
+        cache_drop_fresh_tokens: int = int(acc.get("cache_drop_fresh_tokens", 0) or 0)
+        model_switch_count: int = int(acc.get("model_switch_count", 0) or 0)
+        large_source_read_hit: Optional[Dict[str, Any]] = acc.get("large_source_read_hit")
+
+        parsed_entries: List[Dict[str, Any]] = []
+        planner_tool_entry_indices: List[int] = []
+
+        for raw_line in raw_lines:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            total_steps += 1
+            try:
+                entry = json.loads(stripped)
+            except (ValueError, TypeError):
+                est_parts.append(stripped.decode("utf-8", errors="ignore"))
+                continue
+            if not isinstance(entry, dict):
+                est_parts.append(stripped.decode("utf-8", errors="ignore"))
+                continue
+
+            entry_idx = len(parsed_entries)
+            parsed_entries.append(entry)
+
+            cur_ts = _parse_iso_epoch_seconds(entry.get("created_at"))
+            if cur_ts is not None:
+                if prev_ts is not None and (cur_ts - prev_ts) > 60.0:
+                    cache_expiry_gaps_over_60s += 1
+                prev_ts = cur_ts
+
+            etype = entry.get("type", "")
+            if etype == "USER_INPUT":
+                content_str = entry.get("content")
+                if isinstance(content_str, str) and "Model Selection" in content_str:
+                    m_mod = _MODEL_SELECTION_RE.findall(content_str)
+                    if m_mod:
+                        active_model = m_mod[-1].strip()
+                        norm_m = _norm_model_key(active_model)
+                        if norm_m:
+                            if last_planner_model and norm_m != last_planner_model:
+                                model_switch_count += 1
+                            last_planner_model = norm_m
+            elif etype == "PLANNER_RESPONSE":
+                planner_resp_seen += 1
+                inp_tok, cache_tok = _extract_usage_tokens(entry)
+                if (
+                    planner_resp_seen > 1
+                    and inp_tok >= CACHE_DROP_FRESH_MIN_TOKENS
+                    and (cache_tok == 0 or inp_tok >= cache_tok * 3)
+                ):
+                    cache_drop_events += 1
+                    cache_drop_fresh_tokens += inp_tok
+                raw_model = entry.get("model")
+                if isinstance(raw_model, str) and raw_model.strip():
+                    active_model = raw_model.strip()
+                    norm_m = _norm_model_key(active_model)
+                    if last_planner_model and norm_m != last_planner_model:
+                        model_switch_count += 1
+                    last_planner_model = norm_m
+
+            tcs = entry.get("tool_calls")
+            if isinstance(tcs, list) and tcs:
+                total_tool_calls += len(tcs)
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    if tc.get("name") == "exit_plan_mode":
+                        tc_args = tc.get("args")
+                        if isinstance(tc_args, dict):
+                            plan_str = str(tc_args.get("plan", "") or "").strip()
+                            if plan_str:
+                                seen_plan_prefixes.add(plan_str[:120])
+                est_parts.append(json.dumps(tcs, ensure_ascii=False))
+
+                is_heavy_high = bool(active_model and _HEAVY_HIGH_MODEL_RE.search(active_model))
+                if etype == "PLANNER_RESPONSE":
+                    planner_tool_turns += 1
+                    if len(tcs) == 1:
+                        single_tool_turns += 1
+                    planner_tool_entry_indices.append(entry_idx)
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_name = tc.get("name") or tc.get("tool_name") or ""
+                    tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                    if _is_image_read_call(tc_name, tc_args):
+                        image_read_count += 1
+                        p_val = _extract_tool_path(tc_args)
+                        if os.path.basename(p_val.replace("\\", "/")).lower() == "media_0.png":
+                            media_0_read_count += 1
+                    if etype == "PLANNER_RESPONSE" and tc_name:
+                        if is_heavy_high and _is_readonly_tool_call(tc_name, tc_args):
+                            heavy_readonly_streak += 1
+                        else:
+                            heavy_readonly_streak = 0
+
+            content = entry.get("content")
+            if isinstance(content, str) and content:
+                is_dup_plan_handoff = (
+                    etype == "SYSTEM_MESSAGE"
+                    and "Plan mode is off: this turn runs on the execution model" in content
+                    and bool(seen_plan_prefixes)
+                )
+                if not is_dup_plan_handoff:
+                    est_parts.append(content)
+
+            err = entry.get("error")
+            if isinstance(err, str) and err:
+                est_parts.append(err)
+
+        for p_idx in reversed(planner_tool_entry_indices[-2:]):
+            p_entry = parsed_entries[p_idx]
+            tcs = p_entry.get("tool_calls") or []
+            generic_texts: List[str] = []
+            for follow_idx in range(p_idx + 1, len(parsed_entries)):
+                f_entry = parsed_entries[follow_idx]
+                f_type = f_entry.get("type", "")
+                if f_type in ("PLANNER_RESPONSE", "USER_INPUT", "CHECKPOINT"):
+                    break
+                if f_type == "GENERIC":
+                    c_txt = f_entry.get("content")
+                    if isinstance(c_txt, str):
+                        generic_texts.append(c_txt)
+            for tc_pos, tc in enumerate(tcs):
+                if not isinstance(tc, dict):
+                    continue
+                tc_name = tc.get("name") or tc.get("tool_name") or ""
+                tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                if tc_name not in ("read_file", "view_file"):
+                    continue
+                matched_res = ""
+                if tc_pos < len(generic_texts) and len(generic_texts) == len(tcs):
+                    matched_res = generic_texts[tc_pos]
+                elif len(tcs) == 1 and generic_texts:
+                    matched_res = "\n".join(generic_texts)
+                hit = _is_unbounded_large_source_read(tc_name, tc_args, matched_res)
+                if hit:
+                    large_source_read_hit = {"path": hit[0], "lines": hit[1]}
+                    break
+            if large_source_read_hit is not None:
+                break
+
+        delta_tokens_k = estimate_text_tokens_k("\n".join(est_parts)) if est_parts else 0.0
+        base_tokens_k = 0.0 if is_full_active_scan else float(acc.get("est_context_tokens_k", 0.0) or 0.0)
+        acc["est_context_tokens_k"] = round(base_tokens_k + delta_tokens_k, 2)
+        acc["seen_plan_prefixes"] = list(seen_plan_prefixes)[-10:]
+        acc["prev_ts"] = prev_ts
+        acc["active_model"] = active_model
+        acc["last_planner_model"] = last_planner_model
+        acc["planner_resp_seen"] = planner_resp_seen
+        acc["heavy_readonly_streak"] = heavy_readonly_streak
+        acc["total_steps"] = total_steps
+        acc["total_tool_calls"] = total_tool_calls
+        acc["image_read_count"] = image_read_count
+        acc["media_0_read_count"] = media_0_read_count
+        acc["planner_tool_turns"] = planner_tool_turns
+        acc["single_tool_turns"] = single_tool_turns
+        acc["cache_expiry_gaps_over_60s"] = cache_expiry_gaps_over_60s
+        acc["cache_drop_events"] = cache_drop_events
+        acc["cache_drop_fresh_tokens"] = cache_drop_fresh_tokens
+        acc["model_switch_count"] = model_switch_count
+        acc["large_source_read_hit"] = large_source_read_hit
+
     def probe_session(
         self,
         conversation_id: Optional[str] = None,
         step_idx: Optional[int] = None,
         transcript_path_override: Optional[str] = None,
+        state_dir: Optional[Path] = None,
     ) -> Dict[str, Any]:
         cid = conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         parsed_step_idx = 0
@@ -356,163 +572,122 @@ class SessionBudgetProber:
                 "status": "HEALTHY",
                 "should_warn": False,
                 "should_block": False,
-                "message": ""
+                "message": "",
+                "_checkpoint_sig": "no_file",
+                "_file_size": 0,
             }
 
-        total_steps = 0
-        total_tool_calls = 0
-        est_context_tokens_k = 0.0
+        acc: Dict[str, Any] = {
+            "est_context_tokens_k": 0.0,
+            "total_steps": 0,
+            "total_tool_calls": 0,
+            "image_read_count": 0,
+            "media_0_read_count": 0,
+            "heavy_readonly_streak": 0,
+            "active_model": "",
+            "large_source_read_hit": None,
+            "planner_tool_turns": 0,
+            "single_tool_turns": 0,
+            "cache_expiry_gaps_over_60s": 0,
+            "cache_drop_events": 0,
+            "cache_drop_fresh_tokens": 0,
+            "model_switch_count": 0,
+            "planner_resp_seen": 0,
+            "last_planner_model": "",
+            "prev_ts": None,
+            "seen_plan_prefixes": [],
+        }
         checkpoint_reset = False
-        image_read_count = 0
-        media_0_read_count = 0
-        heavy_readonly_streak = 0
-        active_model = ""
-        large_source_read_hit: Optional[Dict[str, Any]] = None
-        planner_tool_turns = 0
-        single_tool_turns = 0
-        cache_expiry_gaps_over_60s = 0
-        cache_drop_events = 0
-        cache_drop_fresh_tokens = 0
-        model_switch_count = 0
-        planner_resp_seen = 0
-        last_planner_model = ""
+        checkpoint_sig = "no_file"
+        file_size = 0
 
         if transcript_path is not None and transcript_path.exists():
             try:
-                with open(transcript_path, "rb") as f:
-                    compact_raw = f.read()
-                active_compact = _slice_after_last_checkpoint(compact_raw)
-                checkpoint_reset = len(active_compact) < len(compact_raw)
-                est_context_tokens_k = _estimate_active_tokens_from_bytes(active_compact)
-
-                full_path = transcript_path.with_name("transcript_full.jsonl")
-                try:
-                    if full_path.is_file():
-                        active_full = _slice_after_last_checkpoint(full_path.read_bytes())
-                        est_context_tokens_k = max(
-                            est_context_tokens_k,
-                            _estimate_active_tokens_from_bytes(active_full),
-                        )
-                except OSError as e:
-                    logger.debug("读取 transcript_full 大小异常 [%s]: %s", full_path, e)
-
-                total_steps = active_compact.count(b"\n")
-                if active_compact and not active_compact.endswith(b"\n"):
-                    total_steps += 1
-                total_tool_calls = (
-                    active_compact.count(b'"CommandLine"')
-                    + active_compact.count(b'"Path"')
-                    + active_compact.count(b'"AbsolutePath"')
+                file_size = transcript_path.stat().st_size
+                state_file = (
+                    _get_budget_warn_state_dir(state_dir)
+                    / f"{_safe_conv_key(cid, transcript_path)}.json"
                 )
-                if total_tool_calls == 0:
-                    total_tool_calls = active_compact.count(b'"tool_calls"')
+                saved = _load_budget_warn_state(state_file) if state_dir is not None else {}
+                can_delta = False
+                header_hash = ""
+                with open(transcript_path, "rb") as f_t:
+                    if file_size > 0:
+                        hdr_bytes = f_t.read(512)
+                        header_hash = hashlib.sha1(hdr_bytes).hexdigest()[:16]
 
-                prev_ts: Optional[float] = None
-                parsed_entries: List[Dict[str, Any]] = []
-                planner_tool_entry_indices: List[int] = []
-                for raw_line in active_compact.splitlines():
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except (ValueError, TypeError):
-                        continue
-                    if not isinstance(entry, dict):
-                        continue
+                    if (
+                        state_dir is not None
+                        and saved.get("state_version") == BUDGET_WARN_STATE_VERSION
+                        and isinstance(saved.get("metrics"), dict)
+                        and isinstance(saved.get("last_scan_offset"), int)
+                        and saved.get("last_scan_offset", -1) >= 512
+                        and file_size >= saved["last_scan_offset"]
+                        and saved.get("header_hash") == header_hash
+                    ):
+                        last_offset = saved["last_scan_offset"]
+                        if file_size == last_offset:
+                            acc = dict(saved["metrics"])
+                            checkpoint_sig = str(saved.get("checkpoint_sig", "cp:0:0"))
+                            checkpoint_reset = bool(saved.get("checkpoint_reset", False))
+                            can_delta = True
+                        else:
+                            f_t.seek(last_offset)
+                            delta_bytes = f_t.read()
+                            if not _delta_has_checkpoint(delta_bytes):
+                                acc = dict(saved["metrics"])
+                                self._scan_entries_delta(
+                                    delta_bytes.splitlines(),
+                                    acc,
+                                    is_full_active_scan=False,
+                                )
+                                checkpoint_sig = str(saved.get("checkpoint_sig", "cp:0:0"))
+                                checkpoint_reset = bool(saved.get("checkpoint_reset", False))
+                                can_delta = True
 
-                    entry_idx = len(parsed_entries)
-                    parsed_entries.append(entry)
+                    if not can_delta:
+                        f_t.seek(0)
+                        compact_raw = f_t.read()
+                        file_size = len(compact_raw)
+                        checkpoint_sig = _compute_checkpoint_sig(compact_raw)
+                        active_compact = _slice_after_last_checkpoint(compact_raw)
+                        checkpoint_reset = len(active_compact) < len(compact_raw)
+                        self._scan_entries_delta(
+                            active_compact.splitlines(),
+                            acc,
+                            is_full_active_scan=True,
+                        )
 
-                    cur_ts = _parse_iso_epoch_seconds(entry.get("created_at"))
-                    if cur_ts is not None:
-                        if prev_ts is not None and (cur_ts - prev_ts) > 60.0:
-                            cache_expiry_gaps_over_60s += 1
-                        prev_ts = cur_ts
-
-                    etype = entry.get("type", "")
-                    if etype == "USER_INPUT":
-                        content_str = entry.get("content")
-                        if isinstance(content_str, str) and "Model Selection" in content_str:
-                            m_mod = _MODEL_SELECTION_RE.findall(content_str)
-                            if m_mod:
-                                active_model = m_mod[-1].strip()
-                    elif etype == "PLANNER_RESPONSE":
-                        planner_resp_seen += 1
-                        inp_tok = int(entry.get("input_tokens") or 0)
-                        cache_tok = int(entry.get("cache_read_tokens") or 0)
-                        if (
-                            planner_resp_seen > 1
-                            and cache_tok == 0
-                            and inp_tok >= CACHE_DROP_FRESH_MIN_TOKENS
-                        ):
-                            cache_drop_events += 1
-                            cache_drop_fresh_tokens += inp_tok
-                        raw_model = entry.get("model")
-                        if isinstance(raw_model, str) and raw_model.strip():
-                            active_model = raw_model.strip()
-                            norm_m = active_model.lower()
-                            if last_planner_model and norm_m != last_planner_model:
-                                model_switch_count += 1
-                            last_planner_model = norm_m
-
-                    tcs = entry.get("tool_calls")
-                    if isinstance(tcs, list) and tcs:
-                        is_heavy_high = bool(active_model and _HEAVY_HIGH_MODEL_RE.search(active_model))
-                        if etype == "PLANNER_RESPONSE":
-                            planner_tool_turns += 1
-                            if len(tcs) == 1:
-                                single_tool_turns += 1
-                            planner_tool_entry_indices.append(entry_idx)
-                        for tc in tcs:
-                            if not isinstance(tc, dict):
-                                continue
-                            tc_name = tc.get("name") or tc.get("tool_name") or ""
-                            tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-                            if _is_image_read_call(tc_name, tc_args):
-                                image_read_count += 1
-                                p_val = _extract_tool_path(tc_args)
-                                if os.path.basename(p_val.replace("\\", "/")).lower() == "media_0.png":
-                                    media_0_read_count += 1
-                            if etype == "PLANNER_RESPONSE" and tc_name:
-                                if is_heavy_high and _is_readonly_tool_call(tc_name, tc_args):
-                                    heavy_readonly_streak += 1
-                                else:
-                                    heavy_readonly_streak = 0
-
-                for p_idx in reversed(planner_tool_entry_indices[-2:]):
-                    p_entry = parsed_entries[p_idx]
-                    tcs = p_entry.get("tool_calls") or []
-                    generic_texts: List[str] = []
-                    for follow_idx in range(p_idx + 1, len(parsed_entries)):
-                        f_entry = parsed_entries[follow_idx]
-                        f_type = f_entry.get("type", "")
-                        if f_type in ("PLANNER_RESPONSE", "USER_INPUT", "CHECKPOINT"):
-                            break
-                        if f_type == "GENERIC":
-                            c_txt = f_entry.get("content")
-                            if isinstance(c_txt, str):
-                                generic_texts.append(c_txt)
-                    for tc_pos, tc in enumerate(tcs):
-                        if not isinstance(tc, dict):
-                            continue
-                        tc_name = tc.get("name") or tc.get("tool_name") or ""
-                        tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-                        if tc_name not in ("read_file", "view_file"):
-                            continue
-                        matched_res = ""
-                        if tc_pos < len(generic_texts) and len(generic_texts) == len(tcs):
-                            matched_res = generic_texts[tc_pos]
-                        elif len(tcs) == 1 and generic_texts:
-                            matched_res = "\n".join(generic_texts)
-                        hit = _is_unbounded_large_source_read(tc_name, tc_args, matched_res)
-                        if hit:
-                            large_source_read_hit = {"path": hit[0], "lines": hit[1]}
-                            break
-                    if large_source_read_hit is not None:
-                        break
+                if state_dir is not None and (not can_delta or file_size != saved.get("last_scan_offset")):
+                    new_state = dict(saved) if isinstance(saved, dict) else {}
+                    new_state.update({
+                        "state_version": BUDGET_WARN_STATE_VERSION,
+                        "checkpoint_sig": checkpoint_sig,
+                        "checkpoint_reset": checkpoint_reset,
+                        "header_hash": header_hash,
+                        "last_scan_offset": file_size,
+                        "metrics": acc,
+                    })
+                    new_state.setdefault("warned_levels", [])
+                    new_state.setdefault("warned_flags", [])
+                    _save_budget_warn_state(state_file, new_state)
             except Exception as e:
                 logger.debug("读取 transcript 异常 [%s]: %s", transcript_path, e)
+
+        total_steps = int(acc.get("total_steps", 0) or 0)
+        total_tool_calls = int(acc.get("total_tool_calls", 0) or 0)
+        est_context_tokens_k = float(acc.get("est_context_tokens_k", 0.0) or 0.0)
+        image_read_count = int(acc.get("image_read_count", 0) or 0)
+        media_0_read_count = int(acc.get("media_0_read_count", 0) or 0)
+        heavy_readonly_streak = int(acc.get("heavy_readonly_streak", 0) or 0)
+        active_model = str(acc.get("active_model", "") or "")
+        large_source_read_hit = acc.get("large_source_read_hit")
+        planner_tool_turns = int(acc.get("planner_tool_turns", 0) or 0)
+        single_tool_turns = int(acc.get("single_tool_turns", 0) or 0)
+        cache_expiry_gaps_over_60s = int(acc.get("cache_expiry_gaps_over_60s", 0) or 0)
+        cache_drop_events = int(acc.get("cache_drop_events", 0) or 0)
+        cache_drop_fresh_tokens = int(acc.get("cache_drop_fresh_tokens", 0) or 0)
+        model_switch_count = int(acc.get("model_switch_count", 0) or 0)
 
         if not checkpoint_reset and parsed_step_idx > 0:
             total_steps = max(total_steps, parsed_step_idx)
@@ -565,7 +740,9 @@ class SessionBudgetProber:
             "status": status,
             "should_warn": should_warn,
             "should_block": should_block,
-            "message": message
+            "message": message,
+            "_checkpoint_sig": checkpoint_sig,
+            "_file_size": file_size,
         }
 
 
@@ -641,10 +818,8 @@ def _load_budget_warn_state(state_file: Path) -> Dict[str, Any]:
 def _save_budget_warn_state(state_file: Path, data: Dict[str, Any]) -> None:
     """原子保存单会话水位预警去重状态，异常时静默降级以保证 Fail-Open。"""
     try:
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = state_file.with_name(f".{state_file.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, state_file)
+        from .atomic_fs import atomic_write_json
+        atomic_write_json(state_file, data, indent=None)
     except OSError as exc:
         logger.debug("保存水位预警状态失败 [%s]: %s", state_file, exc)
 
@@ -688,7 +863,8 @@ def handle_post_invocation(
     prober = SessionBudgetProber(brain_dir=brain_dir)
     t_path = prober._resolve_transcript_path(conv_id, transcript_path_str)
 
-    state_file = _get_budget_warn_state_dir(state_dir) / f"{_safe_conv_key(conv_id, t_path)}.json"
+    effective_state_dir = _get_budget_warn_state_dir(state_dir)
+    state_file = effective_state_dir / f"{_safe_conv_key(conv_id, t_path)}.json"
     saved = _load_budget_warn_state(state_file)
     state_version_ok = saved.get("state_version") == BUDGET_WARN_STATE_VERSION
     if state_version_ok:
@@ -698,8 +874,6 @@ def handle_post_invocation(
         warned_levels = []
         warned_flags = []
 
-    file_size = 0
-    checkpoint_sig = "no_file"
     if t_path is not None and t_path.is_file():
         try:
             file_size = t_path.stat().st_size
@@ -717,36 +891,40 @@ def handle_post_invocation(
                     delta = f.read()
                 all_soft_warned = all(flag in warned_flags for flag in _ALL_SOFT_WARN_FLAGS)
                 if not _delta_has_checkpoint(delta) and (
-                    all_soft_warned or (b'"tool_calls"' not in delta and b'"input_tokens"' not in delta)
-                ):
-                    _save_budget_warn_state(
-                        state_file,
-                        {
-                            "state_version": BUDGET_WARN_STATE_VERSION,
-                            "checkpoint_sig": saved.get("checkpoint_sig", "cp:0:0"),
-                            "warned_levels": warned_levels,
-                            "warned_flags": warned_flags,
-                            "last_scan_offset": file_size,
-                        },
+                    all_soft_warned
+                    or (
+                        b'"tool_calls"' not in delta
+                        and b'"input_tokens"' not in delta
+                        and b'"usage"' not in delta
+                        and b'"usageMetadata"' not in delta
+                        and b"Model Selection" not in delta
+                        and b'"model"' not in delta
                     )
+                ):
+                    saved_copy = dict(saved)
+                    saved_copy.update({
+                        "state_version": BUDGET_WARN_STATE_VERSION,
+                        "warned_levels": warned_levels,
+                        "warned_flags": warned_flags,
+                        "last_scan_offset": file_size,
+                    })
+                    _save_budget_warn_state(state_file, saved_copy)
                     return empty_res
-
-            raw_bytes = t_path.read_bytes()
-            file_size = len(raw_bytes)
-            checkpoint_sig = _compute_checkpoint_sig(raw_bytes)
         except OSError as exc:
             logger.debug("PostInvocation 读取轨迹异常 [%s]: %s", t_path, exc)
-            checkpoint_sig = "no_file"
-
-    if checkpoint_sig != saved.get("checkpoint_sig"):
-        warned_levels = []
-        warned_flags = []
 
     session_info = prober.probe_session(
         conv_id,
         step_idx=parsed_step_idx,
         transcript_path_override=transcript_path_str,
+        state_dir=effective_state_dir,
     )
+    checkpoint_sig = str(session_info.get("_checkpoint_sig", "no_file"))
+    file_size = int(session_info.get("_file_size", 0) or 0)
+
+    if checkpoint_sig != saved.get("checkpoint_sig"):
+        warned_levels = []
+        warned_flags = []
     status = session_info.get("status", "HEALTHY")
 
     sys_parts: List[str] = []
@@ -827,16 +1005,17 @@ def handle_post_invocation(
         )
 
     if state_dirty:
-        _save_budget_warn_state(
-            state_file,
+        latest_saved = _load_budget_warn_state(state_file)
+        latest_saved.update(
             {
                 "state_version": BUDGET_WARN_STATE_VERSION,
                 "checkpoint_sig": checkpoint_sig,
                 "warned_levels": warned_levels,
                 "warned_flags": warned_flags,
                 "last_scan_offset": file_size,
-            },
+            }
         )
+        _save_budget_warn_state(state_file, latest_saved)
 
     if not sys_parts:
         return empty_res
@@ -926,30 +1105,38 @@ def detect_runtime_loop(
     1. 连续 max_identical_calls 次完全相同工具调用（默认第 4 次拦截）；
     2. 连续 max_consecutive_errors 次工具执行报错（默认连续 4 次报错后拦截）。
     """
-    if transcript_path is None or not Path(transcript_path).exists():
+    if transcript_path is None:
+        return {"should_block": False, "reason": "", "loop_type": ""}
+    tp = Path(transcript_path)
+    if not tp.exists():
         return {"should_block": False, "reason": "", "loop_type": ""}
 
     try:
-        raw_bytes = Path(transcript_path).read_bytes()
+        file_size = tp.stat().st_size
+        window_size = 65536
+        read_start = max(0, file_size - window_size)
+        with open(tp, "rb") as f:
+            f.seek(read_start)
+            chunk = f.read()
+        if read_start > 0 and b"\n" in chunk:
+            chunk = chunk.split(b"\n", 1)[1]
+        lines = chunk.splitlines()
+        last_turn_idx = -1
+        for idx in range(len(lines) - 1, -1, -1):
+            line = lines[idx]
+            if b'"USER_INPUT"' not in line and b'"CHECKPOINT"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(obj, dict) and obj.get("type") in ("USER_INPUT", "CHECKPOINT"):
+                last_turn_idx = idx
+                break
+        turn_lines = lines[last_turn_idx + 1:] if last_turn_idx >= 0 else lines
     except OSError as exc:
         logger.debug("detect_runtime_loop 读取轨迹失败 [%s]: %s", transcript_path, exc)
         return {"should_block": False, "reason": "", "loop_type": ""}
-
-    lines = raw_bytes.splitlines()
-    last_turn_idx = -1
-    for idx in range(len(lines) - 1, -1, -1):
-        line = lines[idx]
-        if b'"USER_INPUT"' not in line and b'"CHECKPOINT"' not in line:
-            continue
-        try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(obj, dict) and obj.get("type") in ("USER_INPUT", "CHECKPOINT"):
-            last_turn_idx = idx
-            break
-
-    turn_lines = lines[last_turn_idx + 1:] if last_turn_idx >= 0 else lines
     call_sigs: List[str] = []
     consecutive_errors = 0
 
@@ -1061,7 +1248,24 @@ def is_complex_inline_script(cmd: str, max_len: int = 800) -> bool:
     return False
 
 
-def check_command_interactive_overwrite(cmd: str) -> Optional[str]:
+def _is_inside_git_repo(start_dir: Path) -> bool:
+    """检查指定目录或其祖先目录是否位于 Git 仓库内。"""
+    try:
+        cur = start_dir.resolve()
+    except OSError:
+        return False
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return True
+    return False
+
+
+def check_command_interactive_overwrite(
+    cmd: str,
+    *,
+    platform_name: Optional[str] = None,
+    cwd: Optional[Path] = None,
+) -> Optional[str]:
     """
     检查并在命令缺失静默确认参数时返回补全后的改写命令 (SPEC-35 Overwrite)
     仅对行首单条包管理命令补全 -y，严禁匹配含管道/分号/引号的复合命令，防止误伤 echo 或脚本字符串。
@@ -1070,6 +1274,7 @@ def check_command_interactive_overwrite(cmd: str) -> Optional[str]:
     if any(sep in cmd_strip for sep in (";", "|", "&&", "||", "\n", "'", '"', "`")):
         return None
     cmd_lower = cmd_strip.lower()
+    eff_platform = platform_name or os.name
 
     # 1. apt / apt-get install
     if re.match(r'^(?:sudo\s+)?(apt|apt-get)\s+install\b', cmd_lower):
@@ -1091,64 +1296,22 @@ def check_command_interactive_overwrite(cmd: str) -> Optional[str]:
         if not re.search(r'\s(-y|--assumeyes)\b', cmd_lower):
             return f"{cmd_strip} -y"
 
-    # 5. Windows Fast-IO: python3 ➔ python (避免微软商店空壳退出码 9009)
-    if re.match(r'^python3\s+', cmd_strip, re.I):
+    # 5. Windows Fast-IO: python3 ➔ python (避免微软商店空壳退出码 9009；POSIX 下绝不误改)
+    if eff_platform == "nt" and re.match(r'^python3\s+', cmd_strip, re.I):
         return re.sub(r'^python3\b', 'python', cmd_strip, count=1, flags=re.I)
 
-    # 6. Windows Fast-IO: grep -rn / -rln ➔ git grep -n / -l (避免 Windows 原生缺失 grep 报错)
-    if re.match(r'^grep\s+-(?:rn|nr)\s+', cmd_strip):
-        return re.sub(r'^grep\s+-(?:rn|nr)\b', 'git grep -n', cmd_strip, count=1)
-    if re.match(r'^grep\s+-(?:rln|lrn|rl|lr)\s+', cmd_strip):
-        return re.sub(r'^grep\s+-(?:rln|lrn|rl|lr)\b', 'git grep -l', cmd_strip, count=1)
+    # 6. Windows Fast-IO: grep -rn / -rln ➔ git grep -n / -l (仅 Windows 且处于 Git 仓库内才改写)
+    if eff_platform == "nt" and _is_inside_git_repo(cwd or Path.cwd()):
+        if re.match(r'^grep\s+-(?:rn|nr)\s+', cmd_strip):
+            return re.sub(r'^grep\s+-(?:rn|nr)\b', 'git grep -n', cmd_strip, count=1)
+        if re.match(r'^grep\s+-(?:rln|lrn|rl|lr)\s+', cmd_strip):
+            return re.sub(r'^grep\s+-(?:rln|lrn|rl|lr)\b', 'git grep -l', cmd_strip, count=1)
 
     return None
 
 
 
-class ConsecutiveMistakeBreaker:
-    """
-    SPEC-18 连续错误与死循环检测器 (对标 Roo-Code consecutiveMistakeCount + toolRepetitionDetector 与 Cline maxRequests=20):
-    - 正常推进时允许单轮连续自动执行 15~20 步（默认 max_auto_steps=20），零中途打断；
-    - 仅当连续报错 >= max_consecutive_errors (默认 3) 或重复相同工具调用 >= max_identical_calls (默认 3) 时触发熔断。
-    """
-    def __init__(
-        self,
-        max_auto_steps: int = 20,
-        max_consecutive_errors: int = 3,
-        max_identical_calls: int = 3
-    ):
-        self.max_auto_steps = max_auto_steps
-        self.max_consecutive_errors = max_consecutive_errors
-        self.max_identical_calls = max_identical_calls
-        self.step_count = 0
-        self.consecutive_errors = 0
-        self.history_signatures: List[str] = []
-
-    def record_step(self, tool_name: str, args_sig: str = "", is_error: bool = False) -> Dict[str, Any]:
-        self.step_count += 1
-        sig = f"{tool_name}:{args_sig}"
-        self.history_signatures.append(sig)
-
-        if is_error:
-            self.consecutive_errors += 1
-        else:
-            self.consecutive_errors = 0
-
-        # 1. 连续错误熔断
-        if self.consecutive_errors >= self.max_consecutive_errors:
-            return {"should_interrupt": True, "reason": "consecutive_errors_exceeded"}
-
-        # 2. 重复调用死循环熔断
-        if len(self.history_signatures) >= self.max_identical_calls:
-            tail = self.history_signatures[-self.max_identical_calls:]
-            if len(set(tail)) == 1:
-                return {"should_interrupt": True, "reason": "identical_tool_repetition_loop"}
-
-        # 3. 达到单轮自动推进上限
-        if self.step_count >= self.max_auto_steps:
-            return {"should_interrupt": True, "reason": "max_auto_steps_reached"}
-
-        return {"should_interrupt": False, "reason": "flow_healthy"}
+from ._legacy_hooks import ConsecutiveMistakeBreaker, handle_pre_invocation
 
 
 def handle_harness_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1181,52 +1344,7 @@ def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"injectSteps": steps} if steps else {}
 
 
-def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    PreInvocation Hook 处理器 (保留函数接口以向后兼容既有单测，默认不挂载至全局 hooks.json):
-    动态扫描当前工作区的专属子代理并生成 ephemeralMessage。
-    """
-    workspace_paths = payload.get("workspacePaths", [])
-    subagents_found = []
-
-    for ws in workspace_paths:
-        ws_p = Path(ws).resolve()
-        sub_dir = ws_p / ".agents" / "subagents"
-        if sub_dir.exists():
-            for f in sorted(sub_dir.glob("*.json")):
-                try:
-                    data = json.loads(f.read_text(encoding="utf-8"))
-                    name = data.get("name", f.stem)
-                    role = data.get("role", "业务专家")
-                    desc = data.get("description", "")
-                    subagents_found.append(f"• `{name}`: {role} ({desc[:40]}...)")
-                except Exception as e:
-                    logger.debug("解析子代理配置失败 [%s]: %s", f, e)
-
-    if subagents_found:
-        roles_text = "\n".join(subagents_found[:8])
-        msg = (
-            "【AGY-OS 物理铁律·前置感知】当前工作区具备以下已就绪的专属子代理:\n"
-            f"{roles_text}\n"
-            "👉 强制调度门禁: 严禁在主线程手搓长脚本自导自演！复杂开发、正文撰写、深度检索请通过 "
-            "`invoke_subagent` 派发沙箱独立执行！"
-        )
-    else:
-        msg = (
-            "【AGY-OS 物理铁律·前置感知】当前工作区未检测到垂直私有子代理。复杂任务请派发母港基石角色:\n"
-            "• `fullstack-coder`: 全栈复杂代码编写与算法实现\n"
-            "• `github-and-code-researcher`: 跨目录检索与 GitHub 调研 (Flash Tier)\n"
-            "• `qa-and-security-auditor`: 批量测试与安全审计\n"
-            "👉 强制调度门禁: 严禁在主线程手搓长脚本自导自演！"
-        )
-
-    return {
-        "injectSteps": [
-            {
-                "ephemeralMessage": msg
-            }
-        ]
-    }
+# handle_pre_invocation is re-exported from ._legacy_hooks above
 
 
 def is_protected_hook_runtime_path(raw_path: str) -> bool:
@@ -1265,6 +1383,31 @@ def is_protected_hook_runtime_path(raw_path: str) -> bool:
     return False
 
 
+_DANGEROUS_VARIANT_RES = (
+    (re.compile(r"rm\s+-[a-z]*r[a-z]*f\s+(/|\*)(?:\s|$)"), "rm -rf /|*"),
+    (re.compile(r"git\s+push\s+(?:--force|-f)\b.*\b(?:main|master)\b"), "git push --force main/master"),
+)
+
+_HOOK_CMD_MUTATION_TOKENS = (
+    ">", "tee ", "sed -i", "python", "mv ", "cp ", "rm ", "del ",
+    "set-content", "out-file", "add-content", "move-item", "copy-item", "remove-item",
+)
+
+
+def _is_dangerous_command(cmd: str) -> Optional[str]:
+    """归一化空白后匹配物理危险指令黑名单及常见变体。"""
+    if not cmd:
+        return None
+    norm = re.sub(r"\s+", " ", cmd.strip().lower())
+    for pattern in DANGEROUS_PATTERNS:
+        if pattern.lower() in norm:
+            return pattern
+    for regex, label in _DANGEROUS_VARIANT_RES:
+        if regex.search(norm):
+            return label
+    return None
+
+
 def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = None) -> Dict[str, Any]:
     """
     PreToolUse Hook 处理器:
@@ -1279,12 +1422,12 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
 
     # 1. 物理危险指令硬拦截（纯只读 git grep/log/show 检索字面关键词豁免，防安全审计检索误杀）
     if not (name == "run_command" and _is_pure_readonly_git_search(cmd)):
-        for pattern in DANGEROUS_PATTERNS:
-            if pattern.lower() in cmd_lower:
-                return {
-                    "decision": "deny",
-                    "reason": f"🛑 [安全拦截] 检测到破坏性危险指令: '{pattern}'，已由安全护栏强制阻止执行！"
-                }
+        matched_danger = _is_dangerous_command(cmd)
+        if matched_danger:
+            return {
+                "decision": "deny",
+                "reason": f"🛑 [安全拦截] 检测到破坏性危险指令: '{matched_danger}'，已由安全护栏强制阻止执行！"
+            }
 
     # 1.5 物理护栏自改拦截：禁止绕过活体门禁直接编辑线上运行态 Hook 配置或垫片（含子代理）
     if name in (
@@ -1305,6 +1448,20 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
                         "`python -m agy_builder.gatekeeper hook-install`（先验活体门禁）受控发布。"
                     ),
                 }
+    if name == "run_command" and cmd and not _is_pure_readonly_git_search(cmd):
+        cmd_posix = cmd.replace("\\", "/").lower()
+        if (
+            (".gemini/config/hooks.json" in cmd_posix or ".gemini/config/hooks/agy_hook_shim.py" in cmd_posix)
+            and any(tok in cmd_lower for tok in _HOOK_CMD_MUTATION_TOKENS)
+        ):
+            return {
+                "decision": "deny",
+                "reason": (
+                    "🛑 【AGY-OS 护栏自改物理阻断】严禁通过命令直接改写线上运行态 Hook 配置或垫片！\n"
+                    "请修改仓库源码后通过 `python -m agy_builder.gatekeeper hook-release` 与 "
+                    "`python -m agy_builder.gatekeeper hook-install`（先验活体门禁）受控发布。"
+                ),
+            }
 
     # 2. 子代理沙箱环境豁免
     if is_subagent_environment():
@@ -1531,44 +1688,47 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
             f"【AGY-OS 内核启动注入 (SPEC-35 SessionStart)】工作区未检测到 STATE.md，建议首轮调用 boot_workflow 初始化现场交接快照。"
         )
 
-    model_hint = (
-        "- 选模辅助门禁(SPEC-40): 首轮接活须在快照后输出 1 行【💡 选模建议】(含模型+思考等级 Low/Medium/High/Extra："
-        "问答/汉化/改字/压图->Hydrogen+Low；单页表单/塞签名/小游戏/单文件脚本->Hydrogen+Medium，禁开Orchestrator；"
-        "网文去AI/精修->Claude Sonnet 5.5(thinking)或Neon+High；复杂排错/PPT/公文->Neon+High；"
-        "并发死锁/法条抠字眼->Neon点射Extra，连撞2轮未解/底层架构->Carbon(Medium/High)或Claude Opus 5.5；"
-        "百页标书/多模块大重构->Orchestrator(Neon/Carbon)+High；生图/P图->优先内置image-generator(Nano Banana)；"
-        "严重跨2档失配将触发PreInvocation强提醒(不打断执行，换不换由人决定)，轻度仅提示)"
-    )
-    briefing = f"{briefing}\n{model_hint}"
-
+    alert_lines: List[str] = []
     try:
         from .flyline_organizer import collect_health_alerts
         ws_project_name = target_ws.name if target_ws is not None else (Path(workspace_paths[0]).name if workspace_paths else "")
         alerts = collect_health_alerts(project_name=ws_project_name, stale_intent_hours=72.0)
         compact_lines = alerts.get("compact_lines") or []
         if compact_lines:
-            briefing = f"{briefing}\n" + "\n".join(compact_lines)
+            alert_lines.extend(str(x) for x in compact_lines if str(x).strip())
     except Exception as alert_err:
         logger.debug("SessionStart 健康告警采集异常: %s", alert_err)
 
+    alert_block = "\n".join(alert_lines)
+    mem_block = ""
     if target_ws is not None and not _is_disallowed_memory_workspace(target_ws):
         mem_dir = target_ws / ".agents" / "memory"
         if (mem_dir / "latest_handover.json").is_file() or (mem_dir / "sessions").is_dir():
             try:
                 from .session_memory import SessionMemoryManager
                 cur_cid = payload.get("conversationId") or payload.get("conversation_id")
-                mem_budget = max(400, 2380 - len(briefing))
-                mem_block = SessionMemoryManager(target_ws).format_session_start_injection(
-                    current_cid=cur_cid,
-                    max_chars=min(1450, mem_budget),
-                )
-                if mem_block:
-                    briefing = f"{briefing}\n{mem_block}"
+                reserved_len = len(briefing) + (len(alert_block) + 1 if alert_block else 0)
+                mem_budget = max(0, 980 - reserved_len)
+                if mem_budget >= 120:
+                    mem_block = SessionMemoryManager(target_ws).format_session_start_injection(
+                        current_cid=cur_cid,
+                        max_chars=min(600, mem_budget),
+                    )
             except Exception as mem_err:
                 logger.debug("加载跨会话同步记忆异常 [%s]: %s", target_ws, mem_err)
 
-    if len(briefing) > 2400:
-        briefing = briefing[:2400]
+    # 优先级预算组装：核心快照 + 飞线故障告警优先保留，记忆块按剩余预算裁剪（总上限 <= 1000 字符）
+    if mem_block:
+        briefing = f"{briefing}\n{mem_block}"
+    if alert_block:
+        if len(briefing) + len(alert_block) + 1 > 1000:
+            keep = max(0, 1000 - len(alert_block) - 1)
+            briefing = f"{briefing[:keep]}\n{alert_block}" if keep else alert_block[:1000]
+        else:
+            briefing = f"{briefing}\n{alert_block}"
+
+    if len(briefing) > 1000:
+        briefing = briefing[:1000]
 
     return {
         "injectSteps": [
@@ -1578,6 +1738,102 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
         ]
     }
+
+
+_AUTO_RECENT_BLOCK_RE = re.compile(
+    r"<!-- AGY_AUTO_RECENT_START -->.*?<!-- AGY_AUTO_RECENT_END -->",
+    re.DOTALL,
+)
+_LAST_ACTIVE_TIME_RE = re.compile(r"(-\s*\*\*最后活跃时间\*\*[:：]\s*`?)[^`\n]+(`?)")
+
+
+def _format_handover_timestamp(raw_ts: Any) -> str:
+    """将 latest_handover.json 中的 updated_at 格式化为本地 YYYY-MM-DD HH:MM:SS。"""
+    if isinstance(raw_ts, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(raw_ts)).strftime("%Y-%m-%d %H:%M:%S")
+        except (OSError, OverflowError, ValueError) as exc:
+            logger.debug("格式化 handover 时间戳失败 [%r]: %s", raw_ts, exc)
+    elif isinstance(raw_ts, str) and raw_ts.strip():
+        text = raw_ts.strip()
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            if len(text) >= 19 and text[4:5] == "-" and text[7:8] == "-":
+                return text[:19].replace("T", " ")
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _sync_state_md_from_handover(target_ws: Path) -> bool:
+    """Stop Hook 自动同步最新交接焦点与最后活跃时间至工作区 STATE.md（幂等 + 非阻塞锁 + Fail-Open）。"""
+    try:
+        state_file = target_ws / "STATE.md"
+        handover_file = target_ws / ".agents" / "memory" / "latest_handover.json"
+        if not state_file.is_file() or not handover_file.is_file():
+            return False
+
+        data = json.loads(handover_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+
+        handover = data.get("handover") if isinstance(data.get("handover"), dict) else {}
+        raw_goal = str(handover.get("evolution_goal") or "").strip()
+        goal = re.sub(r"\s+", " ", raw_goal).replace("`", "'").strip()
+        if len(goal) > 80:
+            goal = goal[:77].rstrip() + "..."
+
+        anchors = handover.get("in_flight_anchors") if isinstance(handover.get("in_flight_anchors"), dict) else {}
+        raw_files = anchors.get("modified_files") if isinstance(anchors.get("modified_files"), list) else []
+        basenames: List[str] = []
+        for fp in raw_files:
+            name = os.path.basename(str(fp or "").replace("\\", "/").strip())
+            if name and name not in basenames:
+                basenames.append(name)
+            if len(basenames) >= 3:
+                break
+
+        if not goal and not basenames:
+            return False
+
+        cid8 = str(data.get("latest_cid") or "unknown").strip()[:8] or "unknown"
+        ts_str = _format_handover_timestamp(data.get("updated_at"))
+        goal_part = goal or "无"
+        files_suffix = f" | **近期文件**: `{', '.join(basenames)}`" if basenames else ""
+        block = (
+            "<!-- AGY_AUTO_RECENT_START -->\n"
+            "## 🔄 最近会话自动同步 (Auto-Sync)\n"
+            f"- **时间**: `{ts_str}` | **会话**: `{cid8}` | **最新焦点**: `{goal_part}`{files_suffix}\n"
+            "<!-- AGY_AUTO_RECENT_END -->"
+        )
+
+        from .file_lock import file_lock
+
+        lock_path = target_ws / ".state_compact.lock"
+        with file_lock(lock_path, blocking=False, stale_seconds=30.0) as acquired:
+            if not acquired:
+                return False
+
+            original = state_file.read_text(encoding="utf-8", errors="replace")
+            updated = _LAST_ACTIVE_TIME_RE.sub(rf"\g<1>{ts_str}\g<2>", original, count=1)
+
+            if _AUTO_RECENT_BLOCK_RE.search(updated):
+                updated = _AUTO_RECENT_BLOCK_RE.sub(lambda _m: block, updated, count=1)
+            else:
+                stripped = updated.rstrip()
+                if stripped:
+                    updated = f"{stripped}\n\n{block}\n"
+                else:
+                    updated = f"{block}\n"
+
+            if updated == original:
+                return False
+
+            from .atomic_fs import atomic_write_text
+            atomic_write_text(state_file, updated)
+            return True
+    except Exception as err:
+        logger.debug("Stop Hook 同步 STATE.md 异常 [%s]: %s", target_ws, err)
+        return False
 
 
 def handle_stop_memory_sync(
@@ -1633,16 +1889,21 @@ def handle_stop_memory_sync(
     except Exception as err:
         logger.debug("Stop Hook 增量同步记忆异常 [%s]: %s", target_ws, err)
 
-    # SPEC-38 / BloatGuard 自动兜底：若 STATE.md 超过 40 行预算则自动瘦身归档历史里程碑
+    _sync_state_md_from_handover(target_ws)
+
+    # SPEC-38 / BloatGuard 软提醒：超过 40 行预算时仅记录日志，不在 Stop Hook 中静默改写 STATE.md 以防制造意外 Git 脏状态
     try:
         state_file = target_ws / "STATE.md"
         if state_file.is_file():
             line_count = len(state_file.read_text(encoding="utf-8", errors="replace").splitlines())
             if line_count > 40:
-                from .state_manager import StateManager
-                StateManager.compact_state(state_file=state_file, keep_recent=2, blocking=False)
+                logger.info(
+                    "STATE.md (%s) 当前 %d 行已超过 40 行预算，请显式执行 `gatekeeper compact-state` 或 `gatekeeper close` 归档。",
+                    state_file,
+                    line_count,
+                )
     except Exception as err:
-        logger.debug("Stop Hook STATE.md 自动瘦身异常 [%s]: %s", target_ws, err)
+        logger.debug("Stop Hook 检查 STATE.md 行数异常 [%s]: %s", target_ws, err)
 
     return {"decision": "allow"}
 
@@ -1705,11 +1966,9 @@ def deploy_hook_shim(
         if not isinstance(probe_data, dict) or probe_data.get("decision") != "allow":
             raise RuntimeError(f"垫片沙箱试跑未返回 allow: {probe_data!r}")
 
+    from .atomic_fs import atomic_write_text
     dst = Path(target_shim).resolve() if target_shim else get_default_shim_path().resolve()
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.tmp")
-    shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+    atomic_write_text(dst, src.read_text(encoding="utf-8"))
     return dst
 
 
@@ -1837,12 +2096,12 @@ def generate_global_hooks_config(
         "enabled": True,
         "PreToolUse": [
             {
-                "matcher": "run_command|schedule|read_file|view_file|edit_file|write_file|invoke_subagent",
+                "matcher": "run_command|schedule|read_file|view_file|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent",
                 "hooks": [
                     {
                         "type": "command",
                         "command": f"{py_cmd} {shim_posix} pre-tool-use",
-                        "timeout": 5
+                        "timeout": 10
                     }
                 ]
             }
@@ -1853,7 +2112,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} session-start",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     if include_post_invocation:
@@ -1861,7 +2120,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} post-invocation",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     if include_stop:
@@ -1869,7 +2128,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} stop-sync",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     if include_pre_invocation:
@@ -1877,7 +2136,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} pre-invocation",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     elif include_harness_pre_invocation:
@@ -1885,7 +2144,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} harness-pre-invocation",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     elif include_smart_pre_invocation:
@@ -1893,7 +2152,7 @@ def generate_global_hooks_config(
             {
                 "type": "command",
                 "command": f"{py_cmd} {shim_posix} smart-pre-invocation",
-                "timeout": 5
+                "timeout": 15
             }
         ]
     return {
@@ -1945,9 +2204,8 @@ def install_global_hooks(
 
     config_data["agy-global-circuit-breaker"] = new_cfg["agy-global-circuit-breaker"]
 
-    tmp_file = target_file.with_name(f".{target_file.name}.tmp")
-    tmp_file.write_text(json.dumps(config_data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_file, target_file)
+    from .atomic_fs import atomic_write_json
+    atomic_write_json(target_file, config_data, indent=2)
     return target_file
 
 
@@ -2032,15 +2290,28 @@ def sync_fleet_flow_rules(desktop_dir: Optional[Path] = None) -> Dict[str, Any]:
         ),
     ]
 
+    flow_marker_re = re.compile(
+        r"<!--\s*AGY:FLOW_RULES:START\s*-->.*?<!--\s*AGY:FLOW_RULES:END\s*-->",
+        re.DOTALL,
+    )
+    canonical_flow_block = (
+        "<!-- AGY:FLOW_RULES:START -->\n"
+        f"{new_rule_3}\n"
+        "<!-- AGY:FLOW_RULES:END -->"
+    )
+
     updated_files: List[str] = []
     if desktop_dir.exists():
         for rule_file in sorted(desktop_dir.glob("*/.agents/rules/*.md")):
             try:
                 original = rule_file.read_text(encoding="utf-8")
                 modified = original
-                for old_str, new_str in replacements:
-                    if old_str in modified:
-                        modified = modified.replace(old_str, new_str)
+                if flow_marker_re.search(modified):
+                    modified = flow_marker_re.sub(lambda _m: canonical_flow_block, modified)
+                else:
+                    for old_str, new_str in replacements:
+                        if old_str in modified:
+                            modified = modified.replace(old_str, new_str)
                 if modified != original:
                     rule_file.write_text(modified, encoding="utf-8")
                     updated_files.append(str(rule_file))

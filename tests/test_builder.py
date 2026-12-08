@@ -8,6 +8,9 @@ from pathlib import Path
 import tempfile
 import sys
 
+import pytest
+pytestmark = pytest.mark.slow
+
 # 引入项目包路径
 root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:

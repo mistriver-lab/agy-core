@@ -6,6 +6,9 @@ from agy_builder.models import ProjectBuildConfig
 from agy_builder.upgrader import ProjectUpgrader
 
 
+
+import pytest
+pytestmark = pytest.mark.fleet
 def test_generator_creates_antigravityignore(tmp_path: Path):
     cfg = ProjectBuildConfig(
         project_name="demo-ignore-app",

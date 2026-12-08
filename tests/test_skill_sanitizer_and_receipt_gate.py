@@ -9,6 +9,8 @@ from agy_builder.models import ProjectBuildConfig
 from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.expert_engine import ExpertHarmonizer
 
+pytestmark = pytest.mark.slow
+
 # 拟从 agy_builder 导入尚未实现的 SkillSanitizer
 try:
     from agy_builder.skill_sanitizer import SkillSanitizer

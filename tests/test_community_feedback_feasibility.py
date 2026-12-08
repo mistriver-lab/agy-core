@@ -16,6 +16,8 @@ import pytest
 from pathlib import Path
 from agy_builder.community_forensics import CommunityFeedbackAnalyzer, IssueSample, IssueComment
 
+pytestmark = pytest.mark.slow
+
 def test_environment_noise_filtering():
     """验证新手环境配置噪音精准过滤"""
     analyzer = CommunityFeedbackAnalyzer()

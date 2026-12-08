@@ -12,6 +12,9 @@ import subprocess
 import importlib.util
 from pathlib import Path
 
+
+import pytest
+pytestmark = pytest.mark.slow
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))

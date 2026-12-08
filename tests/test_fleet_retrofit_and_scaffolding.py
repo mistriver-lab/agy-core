@@ -9,6 +9,8 @@ from agy_builder.snapshot_manager import SnapshotManager
 from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.models import ProjectBuildConfig
 
+
+pytestmark = pytest.mark.fleet
 def test_arm_app_retrofits_epistemic_rule(tmp_path):
     """验证 arm_app 为旧工程平滑补齐 GEMINI.md 中的认知溯源铁律"""
     test_project = tmp_path / "mock_legacy_app"

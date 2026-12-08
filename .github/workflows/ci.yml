@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.9", "3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
 
@@ -49,12 +49,12 @@ jobs:
         if: runner.os == 'Windows'
         run: >
           pytest -m "not slow and not real_bus"
-          -k "not test_21_template_sync_engine_smoke and not test_shim_exists_and_uses_stdlib_only and not test_shim_fail_open_on_broken_release and not test_hooks_json_commands_no_quotes_and_non_shell_executable"
+          -k "not test_21_template_sync_engine_smoke"
           -q
 
       - name: Core unit tests (Linux)
         if: runner.os == 'Linux'
         run: >
           pytest -m "not slow and not real_bus"
-          -k "not test_21_template_sync_engine_smoke and not test_shim_exists_and_uses_stdlib_only and not test_shim_fail_open_on_broken_release and not test_hooks_json_commands_no_quotes_and_non_shell_executable and not test_audit_fleet_alignment_readonly_and_cli and not test_04_prune_readonly_snapshot_directories_and_files and not test_04_case_sensitivity_and_nested_glob_and_negation_rules"
+          -k "not test_21_template_sync_engine_smoke and not test_audit_fleet_alignment_readonly_and_cli and not test_04_prune_readonly_snapshot_directories_and_files and not test_04_case_sensitivity_and_nested_glob_and_negation_rules"
           -q

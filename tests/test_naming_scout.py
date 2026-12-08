@@ -7,6 +7,8 @@ import pytest
 from agy_builder.naming_scout import NamingScout, NamingProposal
 from agy_builder.gatekeeper import main as gatekeeper_main
 
+pytestmark = pytest.mark.slow
+
 
 def test_naming_scout_novel_domain():
     """测试网文剧本领域命名推理与动宾拆解。"""

@@ -14,6 +14,9 @@ from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.models import ProjectBuildConfig
 
 
+
+import pytest
+pytestmark = pytest.mark.fleet
 class TestJITSpecsAndFleetCompactor(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp(prefix="agy_jit_fleet_test_")

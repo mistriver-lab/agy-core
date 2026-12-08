@@ -14,6 +14,7 @@ htmlcov/
 .agents/cache/
 .agents/memory/
 .agents/checkpoints.db*
+.state_compact.lock
 dist/
 scratch/
 artifacts/

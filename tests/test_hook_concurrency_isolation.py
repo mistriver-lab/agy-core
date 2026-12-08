@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+
 """
 Hook 并发隔离与跨进程锁先红后绿测试套件 (Red-Green TDD)。
 
@@ -23,6 +24,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.slow
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -289,7 +292,6 @@ def test_post_turn_audit_single_flight_and_loop_guard(tmp_path: Path):
     mem_dir = repo / ".agents" / "memory"
     mem_dir.mkdir(parents=True, exist_ok=True)
     lock_file = mem_dir / ".post_turn_pytest.lock"
-    lock_file.write_text(json.dumps({"pid": os.getpid(), "created_at": time.time()}), encoding="utf-8")
 
     payload = {
         "terminationReason": "NO_TOOL_CALL",
@@ -297,21 +299,23 @@ def test_post_turn_audit_single_flight_and_loop_guard(tmp_path: Path):
         "transcriptPath": str(transcript),
     }
 
-    # 1. Single-Flight: 已有活跃 pytest 锁时跳过重复 pytest 直接放行
-    proc_locked = subprocess.run(
-        [sys.executable, str(repo / "scripts" / "post_turn_audit.py")],
-        input=json.dumps(payload, ensure_ascii=False),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        cwd=str(repo),
-        env=_clean_env(),
-        timeout=30,
-    )
+    # 1. Single-Flight: 已有活跃 pytest OS 排他锁时跳过重复 pytest 直接放行
+    from agy_builder.file_lock import file_lock
+
+    with file_lock(lock_file, blocking=False) as held:
+        assert held is True
+        proc_locked = subprocess.run(
+            [sys.executable, str(repo / "scripts" / "post_turn_audit.py")],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=str(repo),
+            env=_clean_env(),
+            timeout=30,
+        )
     assert proc_locked.returncode == 0, proc_locked.stderr
     assert json.loads(proc_locked.stdout.strip()).get("decision") == "allow"
-
-    lock_file.unlink(missing_ok=True)
 
     # 2. Loop Guard: 连续拦截 2 次后第 3 次必须熔断放行，防死循环
     decisions = []
@@ -419,3 +423,72 @@ def test_checkpointer_concurrent_put_monotonic_steps(tmp_path: Path):
     assert len(history) == 60, f"期望写入 60 条检查点, 实际: {len(history)}"
     steps = [item["step"] for item in history]
     assert set(steps) == set(range(60)), f"期望 step 为 0..59 严格单调无重复, 实际: {sorted(steps)}"
+
+
+def _worker_file_lock_counter(idx: int, lock_path_str: str, counter_path_str: str, barrier, err_queue) -> None:
+    try:
+        from agy_builder.file_lock import file_lock
+
+        barrier.wait(timeout=10)
+        with file_lock(lock_path_str, blocking=True, timeout=10.0) as acquired:
+            if not acquired:
+                err_queue.put((idx, "failed to acquire file_lock"))
+                return
+            cp = Path(counter_path_str)
+            cur = int(cp.read_text(encoding="utf-8").strip() or "0") if cp.exists() else 0
+            time.sleep(0.005)
+            cp.write_text(str(cur + 1), encoding="utf-8")
+    except Exception as exc:
+        err_queue.put((idx, repr(exc)))
+
+
+def _worker_hold_lock_forever(lock_path_str: str, ready_ev) -> None:
+    from agy_builder.file_lock import file_lock
+
+    with file_lock(lock_path_str, blocking=True, timeout=5.0) as acquired:
+        if acquired:
+            ready_ev.set()
+            time.sleep(30)
+
+
+def test_file_lock_10_processes_contention_and_kill_recovery(tmp_path: Path):
+    """10 进程并发抢锁写计数零丢失，且强杀持锁子进程后 OS 立即自动释放锁。"""
+    lock_file = tmp_path / "contend.lock"
+    counter_file = tmp_path / "counter.txt"
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(10)
+    err_queue = ctx.Queue()
+    procs = [
+        ctx.Process(
+            target=_worker_file_lock_counter,
+            args=(i, str(lock_file), str(counter_file), barrier, err_queue),
+        )
+        for i in range(10)
+    ]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+        assert not p.is_alive() and p.exitcode == 0
+
+    errors = []
+    while not err_queue.empty():
+        errors.append(err_queue.get())
+    assert not errors, f"10 进程抢锁出现异常: {errors}"
+    assert int(counter_file.read_text(encoding="utf-8").strip()) == 10
+
+    # 强杀持锁子进程后，父进程应在 200ms 内立即重新获取锁
+    kill_lock = tmp_path / "kill_recovery.lock"
+    ready_ev = ctx.Event()
+    holder = ctx.Process(target=_worker_hold_lock_forever, args=(str(kill_lock), ready_ev))
+    holder.start()
+    assert ready_ev.wait(timeout=10), "子进程未能获取初始锁"
+    holder.kill()
+    holder.join(timeout=5)
+
+    from agy_builder.file_lock import file_lock
+
+    t0 = time.perf_counter()
+    with file_lock(kill_lock, blocking=True, timeout=0.2) as reacquired:
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert reacquired is True, f"强杀子进程后未能及时重获锁 ({elapsed_ms:.1f}ms)"

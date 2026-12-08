@@ -12,6 +12,8 @@ from agy_builder.models import ProjectBuildConfig
 from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.expert_engine import ExpertHarmonizer
 
+pytestmark = pytest.mark.slow
+
 @pytest.fixture
 def temp_workspace():
     tmp_dir = tempfile.mkdtemp(prefix="test_subagent_gap_")

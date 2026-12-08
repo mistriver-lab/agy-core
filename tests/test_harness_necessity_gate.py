@@ -16,6 +16,8 @@ from agy_builder.harness_router import (
 from agy_builder.models import RuleConfig
 from agy_builder.templates_registry import AVAILABLE_MCPS, PROJECT_TEMPLATES
 
+pytestmark = pytest.mark.slow
+
 
 # ---------------------------------------------------------------------------
 # 1. 陷阱负样本：误触发率必须 = 0% (Default-Off 防僵化底线)
@@ -263,3 +265,31 @@ def test_stitch_mcp_registered_but_opt_in_only():
     assert "stitch" in AVAILABLE_MCPS
     starter = PROJECT_TEMPLATES["universal-agent-starter"]
     assert "stitch" not in starter.default_mcp
+
+
+# ---------------------------------------------------------------------------
+# 6. Z 轴网页外脑分流路由 (web_offload)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "帮我把这份 60 页招标规范 PDF 预拆解并提取结构化清单",
+        "翻一下前 30 章旧稿核对伏笔时间线，并做一下卡文反转脑暴",
+        "先别改代码，帮我做一次全局架构体检与评级",
+    ],
+)
+def test_positive_web_offload_routing(prompt: str):
+    decision = HarnessNecessityGate().evaluate(prompt)
+    assert decision.action == "web_offload"
+    assert decision.recommended_tool == "agy-web-mcp"
+    res = build_pre_invocation_response({"invocationNum": 1, "lastUserInput": prompt})
+    assert "injectSteps" in res
+    sys_msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "接外脑球" in sys_msg
+    assert any(k in sys_msg for k in ("自主判断", "不强制"))
+
+
+@pytest.mark.parametrize("prompt", ["接外脑球", "收外脑方案"])
+def test_web_offload_negative_receive_and_micro(prompt: str):
+    decision = HarnessNecessityGate().evaluate(prompt)
+    assert decision.action == "none"

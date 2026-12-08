@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import List, Set, Tuple
 import pytest
 
+pytestmark = pytest.mark.slow
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_RULES_DIR = PROJECT_ROOT / ".agents" / "rules"
 GLOBAL_RULES_DIR = Path.home() / ".gemini" / "config" / "rules"

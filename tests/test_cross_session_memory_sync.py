@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+
+import pytest
+pytestmark = pytest.mark.slow
 """
 tests/test_cross_session_memory_sync.py
 SPEC-38: 跨对话高保真高速同步记忆与反重力/AGY本地底座优化 TDD 先红后绿测试套件
@@ -632,10 +635,9 @@ class TestCrossSessionMemorySync(unittest.TestCase):
         self.assertTrue(any("并发写 latest_handover 不得丢失其他窗口决策" in p.get("text", "") for p in ho["constraints_and_pitfalls"]))
         self.assertIn("先写红灯测试再修代码", ho["user_preferences"])
 
-        # Stop Hook 应已自动触发 compact_state 将 STATE.md 压回 <= 40 行
+        # Stop Hook 不再静默改写/裁切 STATE.md，避免在回合结束时制造意外 Git 脏状态
         state_lines = (self.workspace / "STATE.md").read_text(encoding="utf-8").splitlines()
-        self.assertLessEqual(len(state_lines), 40, f"Stop 后 STATE.md 仍超过 40 行: {len(state_lines)}")
-        self.assertTrue((self.workspace / "CHANGELOG.md").exists())
+        self.assertGreater(len(state_lines), 40, f"Stop 不应静默裁切 STATE.md: {len(state_lines)}")
 
 
 if __name__ == "__main__":

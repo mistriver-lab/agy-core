@@ -1,11 +1,15 @@
 """
 Antigravity 2.0 & Gemini Project Builder - Core Generator Engine
 """
+import importlib
 import importlib.util
+from importlib.metadata import entry_points
 import json
+import logging
 import os
+import re
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from .models import ProjectBuildConfig, ProjectTemplate
 from .substrate_paths import default_desktop_dir
 from .templates_registry import PROJECT_TEMPLATES, AVAILABLE_SKILLS, AVAILABLE_MCPS
@@ -16,6 +20,27 @@ from .embedded_manager import (
     get_post_turn_audit_content,
     get_security_interceptor_content,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _load_template_plugin(template_id: str) -> Optional[Any]:
+    """按 template_id 从 entry_points('agy_core.templates') 或本地兜底模块动态加载模板插件。"""
+    try:
+        for ep in entry_points(group="agy_core.templates"):
+            if ep.name == template_id:
+                return ep.load()
+    except Exception as exc:
+        logger.debug("加载模板插件 entry_point 失败 [%s]: %s", template_id, exc)
+    fallback_map = {
+        "wechat-soul-mirror": "agy_builder.soul_mirror_template",
+        "grid-vision-auditor": "agy_builder.grid_vision_template",
+    }
+    mod_name = fallback_map.get(template_id)
+    if mod_name and importlib.util.find_spec(mod_name) is not None:
+        return importlib.import_module(mod_name)
+    return None
+
 
 class AntigravityProjectGenerator:
     def __init__(self, config: ProjectBuildConfig):
@@ -181,16 +206,25 @@ class AntigravityProjectGenerator:
     def _generate_generative_ui_artifacts(self) -> List[str]:
         """生成 Antigravity 2.11+ 原生 Generative UI 交互式 HTML 工件"""
         files = []
-        if self.config.template_id == "wechat-soul-mirror" and importlib.util.find_spec("agy_builder.soul_mirror_template") is not None:
-            from .soul_mirror_template import generate_soul_mirror_dashboard
-            widget_path = self.root_path / "artifacts" / "soul_mirror_dashboard.html"
-            files.append(self._write_file(widget_path, generate_soul_mirror_dashboard(self)))
-            return files
-        elif self.config.template_id == "grid-vision-auditor" and importlib.util.find_spec("agy_builder.grid_vision_template") is not None:
-            from .grid_vision_template import generate_grid_vision_dashboard
-            widget_path = self.root_path / "artifacts" / "grid_vision_dashboard.html"
-            files.append(self._write_file(widget_path, generate_grid_vision_dashboard(self)))
-            return files
+        plugin_mod = _load_template_plugin(self.config.template_id)
+        if plugin_mod is not None:
+            for attr_name in (
+                "generate_dashboard",
+                "generate_soul_mirror_dashboard",
+                "generate_grid_vision_dashboard",
+            ):
+                fn = getattr(plugin_mod, attr_name, None)
+                if callable(fn):
+                    safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", self.config.template_id).strip("_") or "template"
+                    if self.config.template_id == "wechat-soul-mirror":
+                        html_name = "soul_mirror_dashboard.html"
+                    elif self.config.template_id == "grid-vision-auditor":
+                        html_name = "grid_vision_dashboard.html"
+                    else:
+                        html_name = f"{safe_name}_dashboard.html"
+                    widget_path = self.root_path / "artifacts" / html_name
+                    files.append(self._write_file(widget_path, fn(self)))
+                    return files
 
         widget_path = self.root_path / "artifacts" / "project_dashboard.html"
         widget_html = f"""<!DOCTYPE html>
@@ -1224,13 +1258,16 @@ if __name__ == "__main__":
 """
             files.append(self._write_file(self.root_path / "src" / "plugin.py", plugin_entry))
 
-        elif tid == "wechat-soul-mirror" and importlib.util.find_spec("agy_builder.soul_mirror_template") is not None:
-            from .soul_mirror_template import generate_soul_mirror_sources
-            files.extend(generate_soul_mirror_sources(self))
-
-        elif tid == "grid-vision-auditor" and importlib.util.find_spec("agy_builder.grid_vision_template") is not None:
-            from .grid_vision_template import generate_grid_vision_sources
-            files.extend(generate_grid_vision_sources(self))
+        elif (plugin_mod := _load_template_plugin(tid)) is not None:
+            for attr_name in (
+                "generate_sources",
+                "generate_soul_mirror_sources",
+                "generate_grid_vision_sources",
+            ):
+                fn = getattr(plugin_mod, attr_name, None)
+                if callable(fn):
+                    files.extend(fn(self))
+                    break
 
         else:
             # 通用 Agent 示例

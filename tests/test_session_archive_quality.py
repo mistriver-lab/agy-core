@@ -14,6 +14,9 @@ from unittest.mock import patch, MagicMock
 from agy_builder.session_indexer import SessionIndexer
 from agy_builder.gatekeeper import AGYGatekeeper
 
+import pytest
+pytestmark = pytest.mark.slow
+
 
 class TestSessionArchiveQuality(unittest.TestCase):
     def setUp(self):

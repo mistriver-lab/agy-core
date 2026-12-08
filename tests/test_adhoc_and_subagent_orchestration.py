@@ -1,6 +1,8 @@
 import pytest
 from agy_builder.subagent_manager import classify_and_dispatch_gate, derive_adhoc_subagent
 
+pytestmark = pytest.mark.slow
+
 
 class TestSubagentOrchestrationAndAdhoc:
     """测试三维分流漏斗判定器、反重力特权载荷与即兴子代理推导"""

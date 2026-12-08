@@ -17,6 +17,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+
+import pytest
+pytestmark = pytest.mark.slow
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -229,10 +232,8 @@ class TestContextBudgetBreaker(unittest.TestCase):
         self.assertIn(str(RED_STEP_THRESHOLD), msg)
 
     def test_08_full_transcript_size_and_thinking_plan_dedup(self):
-        """场景 h: transcript_full.jsonl 达 1.15MB 触发 RED_CRITICAL；同时验证 thinking 剔除与 Plan 交接去重"""
-        self._write_transcript(line_count=30, target_total_bytes=0)
-        full_file = self.transcript_file.with_name("transcript_full.jsonl")
-        full_file.write_text("x" * 1_150_000, encoding="utf-8")
+        """场景 h: transcript.jsonl 达 1.15MB 触发 RED_CRITICAL（不再扫描 transcript_full.jsonl）；同时验证 thinking 剔除与 Plan 交接去重"""
+        self.transcript_file.write_text("x" * 1_150_000, encoding="utf-8")
 
         prober = SessionBudgetProber(brain_dir=self.brain_dir)
         info = prober.probe_session(self.conv_id)
@@ -242,7 +243,6 @@ class TestContextBudgetBreaker(unittest.TestCase):
         self.assertFalse(info["should_block"])
 
         # 验证 thinking 剔除与 exit_plan_mode + SYSTEM_MESSAGE Plan 交接去重
-        full_file.unlink()
         plan_text = "P" * 100_000
         dedup_lines = [
             json.dumps({"type": "USER_INPUT", "content": "start"}, ensure_ascii=False),
@@ -702,6 +702,58 @@ class TestContextBudgetBreaker(unittest.TestCase):
         self.assertIn("Engine.swift", res_src["injectSteps"][0]["systemMessage"]["systemMessage"])
         # 同周期去重
         self.assertEqual(handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)["injectSteps"], [])
+
+    def test_17_incremental_delta_5mb_benchmark_and_exact_tool_count(self):
+        """P1-1: 5MB/10,000 行轨迹下连续 10 次增量热路径 < 20ms/次，且日志字面量 CommandLine 不虚增 total_tool_calls"""
+        import time as _time
+        from agy_builder.global_hook_engine import detect_runtime_loop, handle_post_invocation
+
+        state_dir = Path(self.tmp_dir.name) / "budget_state_bench"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        # 构造 10,000 行 (~5MB) 模拟轨迹，内容中故意包含字面量 "CommandLine"
+        sample_row = json.dumps({
+            "type": "PLANNER_RESPONSE",
+            "content": 'Checking "CommandLine" and "Path" and "AbsolutePath" in prose ' + ("A" * 380),
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git status"}}],
+        }, ensure_ascii=False)
+        rows = [json.dumps({"type": "USER_INPUT", "content": "start bench"})]
+        rows.extend([sample_row] * 9999)
+        self.transcript_file.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        self.assertGreater(self.transcript_file.stat().st_size, 4_000_000)
+
+        # 验证精确 tool_calls 计数 (9999 次真实 tool_calls，不被正文字面量虚增)
+        prober = SessionBudgetProber(brain_dir=self.brain_dir)
+        info = prober.probe_session(self.conv_id, state_dir=state_dir)
+        self.assertEqual(info["total_tool_calls"], 9999)
+
+        # 预热一次 handle_post_invocation 建好增量游标
+        payload = {"conversationId": self.conv_id, "transcriptPath": str(self.transcript_file)}
+        handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+
+        # 连续 10 次追加小行并测量单次增量耗时
+        elapsed_ms = []
+        loop_ms = []
+        for idx in range(10):
+            with open(self.transcript_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "content": f"step {idx}",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": f"f{idx}.py"}}],
+                }) + "\n")
+            t0 = _time.perf_counter()
+            handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+            t1 = _time.perf_counter()
+            detect_runtime_loop(self.transcript_file, "edit_file", {"Path": f"e{idx}.py"})
+            t2 = _time.perf_counter()
+            elapsed_ms.append((t2 - t0) * 1000.0)
+            loop_ms.append((t2 - t1) * 1000.0)
+
+        avg_ms = sum(elapsed_ms) / len(elapsed_ms)
+        median_ms = sorted(elapsed_ms)[len(elapsed_ms) // 2]
+        avg_loop_ms = sum(loop_ms) / len(loop_ms)
+        self.assertLess(avg_loop_ms, 10.0, f"detect_runtime_loop 均耗时过高: {avg_loop_ms:.2f}ms")
+        self.assertLess(median_ms, 60.0, f"5MB 增量热路径中位数耗时过高: {median_ms:.2f}ms ({elapsed_ms})")
+        self.assertLess(avg_ms, 100.0, f"5MB 增量热路径均耗时过高: {avg_ms:.2f}ms ({elapsed_ms})")
 
 
 if __name__ == "__main__":

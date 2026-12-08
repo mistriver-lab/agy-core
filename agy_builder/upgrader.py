@@ -30,6 +30,7 @@ STOCK_LEGACY_MANAGE_PY_MD5S = frozenset({
     "c8961d34f737959d6a3f4a641b2380f6",
     "71f887b785a571d84f0330555ec5cf6d",
     "c8cbb434ccb8e35efd0c45b34861b78a",
+    "e5caac32d88a37c51afd62ec672e008e",
 })
 
 class ProjectUpgrader:
@@ -674,7 +675,7 @@ trigger: always_on
 
         excluded_names = {
             "项目构建器", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
-            "node_modules", ".git", ".idea", ".vscode", "红楼_审查者"
+            "node_modules", ".git", ".idea", ".vscode"
         }
 
         upgraded = []
@@ -814,7 +815,7 @@ trigger: always_on
 
         excluded_names = {
             "项目构建器", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
-            "node_modules", ".git", ".idea", ".vscode", "红楼_审查者",
+            "node_modules", ".git", ".idea", ".vscode",
         }
 
         updated_projects: List[Dict[str, Any]] = []
@@ -900,7 +901,6 @@ trigger: always_on
             ".git",
             ".idea",
             ".vscode",
-            "红楼_审查者",
         }
         if not include_mother_port:
             excluded_names.add("项目构建器")
@@ -1127,7 +1127,7 @@ trigger: always_on
 
         excluded_names = {
             "项目构建器", "AGY-OS", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
-            "node_modules", ".git", ".idea", ".vscode", "红楼_审查者",
+            "node_modules", ".git", ".idea", ".vscode",
         }
 
         updated_projects: List[Dict[str, Any]] = []
@@ -1221,7 +1221,6 @@ trigger: always_on
             ".git",
             ".idea",
             ".vscode",
-            "红楼_审查者",
         }
         if not include_mother_port:
             excluded_names.add("项目构建器")
@@ -1441,7 +1440,6 @@ trigger: always_on
             ".git",
             ".idea",
             ".vscode",
-            "红楼_审查者",
         }
         if not include_mother_port:
             excluded_names.add("项目构建器")
@@ -1521,7 +1519,6 @@ trigger: always_on
             ".git",
             ".idea",
             ".vscode",
-            "红楼_审查者",
         }
         if not include_mother_port:
             excluded_names.add("项目构建器")

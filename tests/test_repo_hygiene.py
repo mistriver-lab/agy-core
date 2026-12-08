@@ -7,6 +7,8 @@ import shutil
 import pytest
 from pathlib import Path
 
+pytestmark = pytest.mark.slow
+
 ROOT = Path(__file__).resolve().parent.parent
 
 def test_agents_cache_is_not_tracked_by_git():

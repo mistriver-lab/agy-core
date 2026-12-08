@@ -3,6 +3,8 @@ from pathlib import Path
 from agy_builder.model_orchestrator import ModelOrchestrator, ModelType
 from agy_builder.gatekeeper import AGYGatekeeper
 
+pytestmark = pytest.mark.slow
+
 def test_model_orchestrator_claude_affinity():
     """测试文学创作与去AI味意图正确导向 Claude 4.6"""
     orchestrator = ModelOrchestrator()

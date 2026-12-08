@@ -13,6 +13,9 @@ from agy_builder.snapshot_manager import SnapshotManager
 from agy import AppAdapter
 
 
+
+import pytest
+pytestmark = pytest.mark.slow
 class TestEmbeddedSqliteRollback(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp(prefix="test_embedded_sqlite_")
@@ -188,6 +191,41 @@ class TestEmbeddedSqliteRollback(unittest.TestCase):
         app = AppAdapter(name="test_app", project_dir=self.app_dir)
         self.assertTrue(hasattr(app, "rollback"), "AppAdapter 必须暴露 rollback 方法")
         self.assertTrue(hasattr(app, "list_snapshots"), "AppAdapter 必须暴露 list_snapshots 方法")
+
+    def test_05_blob_hardlink_dedup_and_strict_auto_chapter(self):
+        """P1-3: 连续快照未改动文件共享同一硬链接 inode；普通工程修改 outputs/report.txt 不误触发 auto_chapter"""
+        from agy_builder.embedded_manager import get_manage_py_content
+
+        mgr_py = self.app_dir / "manage.py"
+        mgr_py.write_text(get_manage_py_content(), encoding="utf-8")
+        unchanged = self.app_dir / "assets" / "shared.txt"
+        unchanged.parent.mkdir(parents=True, exist_ok=True)
+        unchanged.write_text("immutable payload\n" * 50, encoding="utf-8")
+
+        outputs_dir = self.app_dir / "outputs"
+        outputs_dir.mkdir(parents=True, exist_ok=True)
+        report = outputs_dir / "report.txt"
+        report.write_text("v1\n", encoding="utf-8")
+
+        # 第一次快照 (初始化基线)
+        p1 = subprocess.run([sys.executable, str(mgr_py), "snapshot", "s1"], cwd=str(self.app_dir), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(p1.returncode, 0, p1.stderr)
+        # 第二次仅改动 report.txt 并跑 auto_snapshot
+        report.write_text("v2_updated_content\n", encoding="utf-8")
+        p2 = subprocess.run([sys.executable, str(mgr_py), "auto_snapshot"], cwd=str(self.app_dir), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+
+        snap_root = self.app_dir / ".agents" / ".snapshots"
+        snap_dirs = sorted(d for d in snap_root.iterdir() if d.is_dir() and d.name.startswith("snap_"))
+        self.assertGreaterEqual(len(snap_dirs), 2, f"p1={p1.stdout!r} p2={p2.stdout!r} p2_err={p2.stderr!r}")
+        f1 = snap_dirs[-2] / "backup" / "assets" / "shared.txt"
+        f2 = snap_dirs[-1] / "backup" / "assets" / "shared.txt"
+        self.assertTrue(f1.is_file() and f2.is_file())
+        self.assertEqual(os.stat(f1).st_ino, os.stat(f2).st_ino)
+
+        # 普通工程修改 outputs/report.txt 不应误判为 auto_chapter
+        meta2 = json.loads((snap_dirs[-1] / "meta.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(meta2.get("trigger"), "auto_chapter")
 
 
 if __name__ == "__main__":

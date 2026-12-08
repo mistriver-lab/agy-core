@@ -14,6 +14,8 @@ from agy_builder.anti_hypocrisy import AntiHypocrisyLinter
 from agy_builder.snapshot_manager import SnapshotManager
 from agy_builder.upgrader import ProjectUpgrader
 
+pytestmark = pytest.mark.slow
+
 
 def test_anti_hypocrisy_zero_tolerance_gate():
     """

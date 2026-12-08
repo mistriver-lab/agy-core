@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+
 """
 清洁室脚手架与临时沙箱生命周期测试集 (Cleanroom Scaffolding & Ephemeral Sandbox Verification)
 对标 GitHub pytest-cookies / copier CI 实践：
@@ -12,6 +13,8 @@ import sys
 import subprocess
 from pathlib import Path
 import pytest
+
+pytestmark = pytest.mark.slow
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 

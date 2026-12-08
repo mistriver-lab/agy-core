@@ -1,4 +1,5 @@
 """
+DEPRECATED (kept for SPEC-16 legacy tests)
 SPEC-16: 全域防偷懒与强制子代理分流拦截器 (Global Pre-flight Dispatch Gatekeeper)
 对标 Anthropic、LangGraph、SWE-agent 及 Cline 架构实践:
 在底层 Hook 拦截层以确定性代码物理阻断大模型在主线程偷懒手搓脚本与抢跑行为。

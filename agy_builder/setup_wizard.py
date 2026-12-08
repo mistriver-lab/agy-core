@@ -107,14 +107,33 @@ class SetupWizard:
         if install_hooks:
             home = Path(env_info["home_dir"])
             hooks_cfg = home / ".gemini" / "config" / "hooks.json"
+            runtime_dir = home / ".gemini" / "antigravity" / "runtime"
+            shim_path = runtime_dir / "agy_hook_shim.py"
             actions.append("install:global_hook_shim")
             if not dry_run:
                 if hooks_cfg.is_file():
                     backup = hooks_cfg.with_suffix(".json.bak")
                     shutil.copy2(hooks_cfg, backup)
-                from .global_hook_engine import deploy_hook_shim
+                from datetime import datetime, timezone
+                from .atomic_fs import atomic_write_text
+                from .global_hook_engine import deploy_hook_shim, install_global_hooks
 
-                deploy_hook_shim()
+                deploy_hook_shim(shim_path=shim_path)
+                releases_dir = runtime_dir / "releases"
+                cur_file = releases_dir / "current.txt"
+                if not cur_file.is_file():
+                    pkg_dir = Path(__file__).resolve().parent
+                    seed_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    seed_dir = releases_dir / seed_ts
+                    seed_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(
+                        pkg_dir,
+                        seed_dir / "agy_builder",
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                    )
+                    atomic_write_text(cur_file, seed_ts)
+                install_global_hooks(target_file=hooks_cfg, shim_path=shim_path)
                 hooks_status = "installed"
             else:
                 hooks_status = "dry_run"

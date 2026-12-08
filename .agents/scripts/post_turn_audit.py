@@ -143,69 +143,57 @@ def _atomic_write_json(path, data):
 
 @contextmanager
 def _try_single_flight_lock(lock_path, stale_seconds=_PYTEST_LOCK_STALE_SEC):
-    """非阻塞跨进程单实例锁：抢占成功执行，已有活进程运行则跳过放行。"""
-    token = uuid.uuid4().hex
-    acquired = False
-
-    def _create():
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except OSError:
-            return False
-        try:
-            meta = json.dumps({"pid": os.getpid(), "token": token, "created_at": time.time()}).encode("utf-8")
-            os.write(fd, meta)
-        except OSError:  # intentional: lock metadata write is best-effort after atomic O_EXCL acquire
-            pass
-        finally:
-            try:
-                os.close(fd)
-            except OSError:  # intentional: best-effort fd cleanup
-                pass
-        return True
-
-    def _clear_stale():
-        try:
-            st = lock_path.stat()
-        except OSError:
-            return False
-        stale = max(0.0, time.time() - st.st_mtime) > stale_seconds
-        if not stale:
-            try:
-                raw = lock_path.read_text(encoding="utf-8", errors="replace").strip()
-                if raw:
-                    meta = json.loads(raw)
-                    if isinstance(meta, dict) and isinstance(meta.get("pid"), int) and not _is_pid_alive(meta["pid"]):
-                        stale = True
-            except (OSError, ValueError):  # intentional: unreadable lock metadata falls back to mtime stale check
-                pass
-        if not stale:
-            return False
-        try:
-            if lock_path.stat().st_mtime_ns == st.st_mtime_ns:
-                lock_path.unlink(missing_ok=True)
-                return True
-        except OSError:
-            return False
-        return False
-
+    """非阻塞跨进程单实例锁 (Windows msvcrt.locking / POSIX fcntl.flock)：抢占成功执行，已有活进程运行则跳过放行。"""
+    del stale_seconds
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = None
     try:
-        if _create() or (_clear_stale() and _create()):
-            acquired = True
-        yield acquired
-    finally:
-        if acquired:
+        fd = None
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            if os.name == "nt":
+                import msvcrt
+                if os.fstat(fd).st_size == 0:
+                    try:
+                        os.write(fd, b" ")
+                    except OSError:  # intentional: 并发初始化字节 0 时允许后续 seek+locking 竞争
+                        pass
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
-                if lock_path.exists():
-                    raw = lock_path.read_text(encoding="utf-8", errors="replace").strip()
-                    meta = json.loads(raw) if raw else {}
-                    if not isinstance(meta, dict) or meta.get("token") in (None, token):
-                        lock_path.unlink(missing_ok=True)
-            except (OSError, ValueError):
+                meta = json.dumps({"pid": os.getpid(), "token": uuid.uuid4().hex, "created_at": time.time()}).encode("utf-8")
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, meta)
+                os.ftruncate(fd, len(meta))
+            except OSError:  # intentional: lock metadata write is best-effort after OS lock acquire
+                pass
+            lock_fd = fd
+        except OSError:
+            if fd is not None:
                 try:
-                    lock_path.unlink(missing_ok=True)
-                except OSError:  # intentional: fail-open best-effort lock cleanup
+                    os.close(fd)
+                except OSError:  # intentional: best-effort fd cleanup
+                    pass
+        yield lock_fd is not None
+    finally:
+        if lock_fd is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(lock_fd, 0, os.SEEK_SET)
+                    msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:  # intentional: fail-open lock release
+                pass
+            finally:
+                try:
+                    os.close(lock_fd)
+                except OSError:  # intentional: best-effort fd close
                     pass
 
 
@@ -397,7 +385,33 @@ def main():
             return
 
         try:
-            test_cmd = [sys.executable, "-m", "pytest", "tests/test_builder.py", "-q", "--tb=short"]
+            selected_tests = []
+            try:
+                if str(BASE_DIR) not in sys.path:
+                    sys.path.insert(0, str(BASE_DIR))
+                from agy_builder.test_impact_analyzer import TestImpactAnalyzer
+                impacted = TestImpactAnalyzer(BASE_DIR).analyze_impacted_tests(list(code_changes))
+                for p in impacted:
+                    try:
+                        rel_p = Path(p).resolve().relative_to(BASE_DIR.resolve()).as_posix()
+                    except ValueError:
+                        rel_p = str(p)
+                    if rel_p not in selected_tests:
+                        selected_tests.append(rel_p)
+                    if len(selected_tests) >= 3:
+                        break
+            except Exception as e:
+                _safe_err(f"TestImpactAnalyzer fallback to smoke: {e}")
+
+            if not selected_tests:
+                for cand in ("tests/test_smoke.py", "tests/test_builder.py"):
+                    if (BASE_DIR / cand).is_file():
+                        selected_tests = [cand]
+                        break
+                if not selected_tests:
+                    selected_tests = ["tests/test_smoke.py"]
+
+            test_cmd = [sys.executable, "-m", "pytest", *selected_tests, "-q", "--tb=short"]
             test_proc = subprocess.run(
                 test_cmd,
                 cwd=str(BASE_DIR),
@@ -405,7 +419,7 @@ def main():
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=25,
+                timeout=15,
             )
 
             combined_out = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")

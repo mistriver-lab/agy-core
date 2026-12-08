@@ -17,6 +17,8 @@ from agy_builder.hybrid_desktop_driver import (
 )
 from agy_builder.computer_use_bridge import ScreenViewport
 
+pytestmark = pytest.mark.slow
+
 def test_ref_spec_validation_and_powershell_quoting():
     # 合法 Ref 格式
     ref1 = RefSpec("@s8f3k2p9:e1")

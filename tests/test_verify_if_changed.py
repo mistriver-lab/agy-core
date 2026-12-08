@@ -9,6 +9,8 @@ import pytest
 from agy_builder.gatekeeper import AGYGatekeeper, main
 
 
+
+pytestmark = pytest.mark.slow
 class TestVerifyIfChanged:
     def test_has_code_changes_with_py_changes(self, tmp_path):
         gk = AGYGatekeeper(workspace_dir=tmp_path)

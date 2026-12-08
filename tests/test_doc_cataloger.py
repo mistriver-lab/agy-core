@@ -9,6 +9,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+pytestmark = pytest.mark.slow
+
 # 确保母港路径优先
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

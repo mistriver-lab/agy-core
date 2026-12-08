@@ -19,6 +19,8 @@ from unittest.mock import patch, MagicMock
 from agy_builder.gatekeeper import AGYGatekeeper, main
 
 
+
+pytestmark = pytest.mark.slow
 @pytest.fixture
 def git_repo_dir(tmp_path):
     """构建一个自包含的真实独立临时 Git 仓库"""

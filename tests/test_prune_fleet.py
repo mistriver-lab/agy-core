@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+
+import pytest
+pytestmark = pytest.mark.fleet
 """
 全域快照无损裁剪调度与 GC 巡航自动化测试 (Fleet Snapshot Pruning & GC Orchestrator)
 严格遵循实证先行 (先红后绿 TDD 铁律)：

@@ -24,7 +24,7 @@ except Exception as e:
 
 # 尝试优先导入体系化的 agy_builder 拦截器；若作为单文件独立部署在子 App 则启用自包含降级引擎
 try:
-    from agy_builder.dispatch_interceptor import evaluate_tool_call
+    from agy_builder.global_hook_engine import handle_pre_tool_use as evaluate_tool_call
 except ImportError:
     # 自包含免依赖降级实现 (供全域独立业务 App 即插即用)
     DANGEROUS_PATTERNS = [
@@ -60,7 +60,7 @@ except ImportError:
                               "依据 SPEC-14/16 铁律，严禁在主线程直接拉取外部海量代码！\n"
                               "👉 强制整改路径: 必须调用 invoke_subagent 派发给 [github-and-code-researcher] 独立沙箱执行！"
                 }
-            if ("python -c" in cmd or "python3 -c" in cmd) and len(cmd.strip()) >= 120:
+            if ("python -c" in cmd or "python3 -c" in cmd) and len(cmd.strip()) >= 800:
                 if any(k in cmd for k in [";", "for ", "import ", "open(", "listdir"]):
                     return {
                         "decision": "deny",

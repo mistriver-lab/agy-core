@@ -7,6 +7,8 @@ import pytest
 from pathlib import Path
 from agy_builder.epistemic_verifier import EpistemicVerifier
 
+pytestmark = pytest.mark.slow
+
 @pytest.fixture
 def verifier():
     return EpistemicVerifier()

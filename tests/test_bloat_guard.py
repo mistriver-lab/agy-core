@@ -6,6 +6,9 @@ from agy_builder.bloat_guard import BloatGuard
 from agy_builder import gatekeeper
 from agy_builder.templates_registry import AVAILABLE_MCPS
 
+import pytest
+pytestmark = pytest.mark.slow
+
 
 def _make_project(root: Path, rule_bytes: int, trigger: str = "always_on",
                   state_lines: int = 10, extra_entries: int = 0) -> Path:

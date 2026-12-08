@@ -1,6 +1,6 @@
 """
 Antigravity (AGY) Global Substrate Standard System API (苹果式统一系统 API)
-为桌面所有业务 App (如《手打写作台》、《NovelCraftAI》、《配网基建》等) 提供系统级底座能力的即插即用引用：
+为桌面所有独立业务 App 提供系统级底座能力的即插即用引用：
 - 快照与秒级回退：agy.snapshot(...) / agy.rollback(...)
 - 物理测试与门禁：agy.verify(...) / agy.status(...)
 - 跨模型协同与交接：agy.handover(...) / agy.advise(...)

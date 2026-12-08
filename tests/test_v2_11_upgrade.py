@@ -14,6 +14,9 @@ from agy_builder.generator import AntigravityProjectGenerator
 from agy_builder.subagent_manager import SubagentManager, DEFAULT_SUBAGENTS
 from agy_builder.upgrader import ProjectUpgrader
 
+import pytest
+pytestmark = pytest.mark.slow
+
 class TestV211Upgrade(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp(prefix='agy_v211_test_')

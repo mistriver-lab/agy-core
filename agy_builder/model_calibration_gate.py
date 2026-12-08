@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .model_orchestrator import ModelOrchestrator
+from .routing_patterns import MICRO_L1_OVERRIDE_RE as _MICRO_L1_OVERRIDE_RE
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +27,6 @@ _TIER_TO_RANK: Dict[str, int] = {
     "L3": 3,
     "L4": 4,
 }
-
-_MICRO_L1_OVERRIDE_RE = re.compile(
-    r"(?:错别字|改几个字|改两个字|改一下日期|改抬头|改人名|改金额|纯转格式|压图|拼写错误)",
-    re.IGNORECASE,
-)
 
 _CONTINUATION_ACK_RE = re.compile(
     r"^(?:来吧|继续|好的|好|行|可以|确认|开始|执行|没问题|同意|通过|ok|yes|go|proceed|continue|run|do it)[。！!.,，\s]*$",
@@ -118,10 +114,8 @@ def sync_calibration_registry_to_global(
         "official_doc_synced_at": seed_data.get("official_doc_synced_at", datetime.now().strftime("%Y-%m-%d")),
         "entries": [merged_by_id[tid] for tid in merged_order],
     }
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
-    tmp_file.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_file, dst)
+    from .atomic_fs import atomic_write_json
+    atomic_write_json(dst, out_data, indent=2)
     return dst
 
 
@@ -185,13 +179,20 @@ def parse_current_model(raw_model: str) -> ParsedModel:
 
     if "orchestrator" in low:
         return ParsedModel(raw=raw, family="orchestrator", thinking_level=thinking, rank=4, is_orchestrator=True, is_known=True)
-    if "carbon" in low or "opus" in low:
-        return ParsedModel(raw=raw, family="carbon_or_opus", thinking_level=thinking, rank=4, is_known=True)
+    if "carbon" in low:
+        rank = 3 if thinking in ("low", "medium") else 4
+        return ParsedModel(raw=raw, family="carbon_or_opus", thinking_level=thinking, rank=rank, is_known=True)
+    if "opus" in low:
+        rank = 3 if thinking == "low" else 4
+        return ParsedModel(raw=raw, family="carbon_or_opus", thinking_level=thinking, rank=rank, is_known=True)
     if "neon" in low:
         rank = 2 if thinking == "low" else 3
         return ParsedModel(raw=raw, family="neon", thinking_level=thinking, rank=rank, is_known=True)
     if "sonnet" in low or re.search(r"\bpro\b", low):
         return ParsedModel(raw=raw, family="sonnet_or_pro", thinking_level=thinking, rank=3, is_known=True)
+    if "haiku" in low or "lite" in low:
+        rank = 2 if thinking in ("high", "extra") else 1
+        return ParsedModel(raw=raw, family="hydrogen_or_flash", thinking_level=thinking, rank=rank, is_known=True)
     if "hydrogen" in low or "flash" in low:
         if thinking == "extra":
             rank = 3
@@ -556,19 +557,25 @@ class ModelSwitchGate:
         entries.append(new_entry)
         existing_data["entries"] = entries
 
-        tmp_file = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
-        tmp_file.write_text(json.dumps(existing_data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_file, target_path)
+        from .atomic_fs import atomic_write_json
+        atomic_write_json(target_path, existing_data, indent=2)
         return new_entry
 
 
 def _is_established_session(payload: Dict[str, Any]) -> bool:
     """毫秒级判断当前会话是否已产生过模型回复（即处于老会话中途，而非新会话第 1 轮）。"""
     raw_path = str(payload.get("transcriptPath") or payload.get("transcript_path") or "").strip()
-    if not raw_path:
-        return False
-    p = Path(raw_path)
-    if not p.is_file():
+    cid = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+    p: Optional[Path] = Path(raw_path) if raw_path else None
+    if (p is None or not p.is_file()) and cid:
+        try:
+            from .global_hook_engine import SessionBudgetProber
+
+            p = SessionBudgetProber()._resolve_transcript_path(cid, transcript_path_override=raw_path or None)
+        except Exception as exc:
+            logger.debug("解析老会话 transcriptPath 失败 [%s]: %s", cid, exc)
+            p = None
+    if p is None or not p.is_file():
         return False
     try:
         with p.open("r", encoding="utf-8", errors="replace") as fh:

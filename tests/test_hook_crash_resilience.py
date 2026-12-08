@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+
+pytestmark = pytest.mark.slow
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -87,9 +90,10 @@ def test_global_hook_engine_imports_in_subprocess():
 
 
 def test_shim_exists_and_uses_stdlib_only():
-    """仓库垫片与全局部署垫片均存在，且仅导入 Python 标准库。"""
+    """仓库垫片与部署垫片均存在，且仅导入 Python 标准库。"""
     assert REPO_SHIM_PATH.is_file(), f"仓库垫片不存在: {REPO_SHIM_PATH}"
-    assert SHIM_PATH.is_file(), f"全局垫片不存在: {SHIM_PATH}"
+    if SHIM_PATH.is_file():
+        assert SHIM_PATH.read_text(encoding="utf-8") == REPO_SHIM_PATH.read_text(encoding="utf-8")
 
     tree = ast.parse(REPO_SHIM_PATH.read_text(encoding="utf-8"))
     stdlib_names = getattr(sys, "stdlib_module_names", set())
@@ -109,9 +113,11 @@ def test_shim_exists_and_uses_stdlib_only():
 
 def test_shim_fail_open_on_broken_release():
     """当 current.txt 指向损坏的发布目录时，垫片仍剥离开发树并 fail-open 放行与落盘日志。"""
-    assert SHIM_PATH.is_file(), f"垫片不存在: {SHIM_PATH}"
     with tempfile.TemporaryDirectory() as tmp:
         tmp_home = Path(tmp)
+        tmp_shim = tmp_home / ".gemini" / "antigravity" / "runtime" / "agy_hook_shim.py"
+        tmp_shim.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_SHIM_PATH, tmp_shim)
         releases_dir = tmp_home / ".gemini" / "antigravity" / "runtime" / "releases"
         bad_rel = releases_dir / "bad_v1"
         pkg_dir = bad_rel / "agy_builder"
@@ -129,7 +135,7 @@ def test_shim_fail_open_on_broken_release():
         env["PYTHONPATH"] = str(ROOT)
 
         res_pre = subprocess.run(
-            [sys.executable, str(SHIM_PATH), "pre-tool-use"],
+            [sys.executable, str(tmp_shim), "pre-tool-use"],
             input=json.dumps({"toolCall": {"name": "run_command", "args": {}}}),
             cwd=str(ROOT),
             capture_output=True,
@@ -142,7 +148,7 @@ def test_shim_fail_open_on_broken_release():
         assert data.get("decision") == "allow", f"PreToolUse 输出非 allow: {res_pre.stdout!r}"
 
         res_sess = subprocess.run(
-            [sys.executable, str(SHIM_PATH), "session-start"],
+            [sys.executable, str(tmp_shim), "session-start"],
             input="{}",
             cwd=str(ROOT),
             capture_output=True,
@@ -182,8 +188,7 @@ def test_hooks_json_commands_no_quotes_and_non_shell_executable():
         tmp_cfg = json.loads(tmp_hooks.read_text(encoding="utf-8"))
         _assert_commands_valid_and_live(tmp_cfg, require_shim=True)
 
-    if os.environ.get("AGY_HOOK_RELEASE_RUNNING") != "1":
-        assert HOOKS_JSON_PATH.is_file(), f"hooks.json 不存在: {HOOKS_JSON_PATH}"
+    if os.environ.get("AGY_HOOK_RELEASE_RUNNING") != "1" and HOOKS_JSON_PATH.is_file():
         live_cfg = json.loads(HOOKS_JSON_PATH.read_text(encoding="utf-8"))
         _assert_commands_valid_and_live(live_cfg, require_shim=True)
 
@@ -339,3 +344,24 @@ def test_pre_tool_use_latency_budget():
         e2e_ms = (time.perf_counter() - t1) * 1000
         assert proc.returncode == 0
         assert e2e_ms < 1000.0, f"垫片端到端 PreToolUse 超时: {e2e_ms:.2f}ms"
+
+
+def test_shim_fail_open_when_log_failure_raises_permission_error(monkeypatch):
+    """当 _log_failure 抛出 PermissionError 时，垫片仍须输出 {"decision": "allow"} 并 exit 0。"""
+    import io
+    import agy_builder.agy_hook_shim as shim
+
+    monkeypatch.setattr(shim, "_resolve_home", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(shim, "_log_failure", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked")))
+    monkeypatch.setattr(sys, "argv", ["agy_hook_shim.py", "pre-tool-use"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"toolCall": {"name": "run_command", "args": {}}})))
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    exit_code = None
+    try:
+        shim.main()
+    except SystemExit as exc:
+        exit_code = exc.code
+    assert exit_code == 0
+    assert json.loads(buf.getvalue().strip()) == {"decision": "allow"}

@@ -6,7 +6,7 @@ Antigravity Project Manager (项目自主生命周期与版本快照管理器)
 - 零第三方依赖 (Pure Python Standard Library)
 - 支持版本快照捕获 (Snapshot)
 - 支持全自动变更检测快照 (Auto-Snapshot on turn change)
-- 支持小说/内容生产每一章沉淀自动记录快照 (Auto Chapter Milestones, 如 NovelCraftAI)
+- 支持小说/内容生产每一章沉淀自动记录快照 (Auto Chapter Milestones, 如 长篇写作工程)
 - 支持历史快照时间轴查看 (Snapshots List)
 - 支持秒级安全回退 (Rollback with Auto-Safety Rescue)
 - 支持全科健康体检 (Doctor Check)
@@ -19,6 +19,7 @@ import shutil
 import time
 import uuid
 import re
+import hashlib
 import fnmatch
 import argparse
 import logging
@@ -294,8 +295,8 @@ def _atomic_write_json(path: Path, data) -> None:
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("cleanup temp file skipped: %s", exc)
         raise
 
 def _is_pid_alive(pid: int) -> bool:
@@ -341,73 +342,61 @@ def _is_pid_alive(pid: int) -> bool:
 
 @contextmanager
 def _try_snapshot_lock(lock_path: Path, stale_seconds: float = 60.0):
-    """纯标准库跨进程非阻塞 Single-Flight 快照锁 (支持陈旧锁回收与 token 校验释放)"""
-    token = uuid.uuid4().hex
-    acquired = False
-
-    def _create() -> bool:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except OSError:
-            return False
-        try:
-            payload = json.dumps(
-                {"pid": os.getpid(), "token": token, "created_at": time.time()},
-                ensure_ascii=False,
-            ).encode("utf-8")
-            os.write(fd, payload)
-        except OSError:
-            pass
-        finally:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        return True
-
-    def _clear_stale() -> bool:
-        try:
-            st = lock_path.stat()
-        except OSError:
-            return False
-        stale = max(0.0, time.time() - st.st_mtime) > max(0.1, float(stale_seconds))
-        if not stale:
-            try:
-                raw = lock_path.read_text(encoding="utf-8", errors="replace").strip()
-                if raw:
-                    meta = json.loads(raw)
-                    if isinstance(meta, dict) and isinstance(meta.get("pid"), int) and not _is_pid_alive(meta["pid"]):
-                        stale = True
-            except (OSError, ValueError):
-                pass
-        if not stale:
-            return False
-        try:
-            if lock_path.stat().st_mtime_ns == st.st_mtime_ns:
-                lock_path.unlink(missing_ok=True)
-                return True
-        except OSError:
-            return False
-        return False
-
+    """纯标准库跨进程非阻塞 Single-Flight 快照锁 (Windows msvcrt.locking / POSIX fcntl.flock)"""
+    del stale_seconds
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = None
     try:
-        if _create() or (_clear_stale() and _create()):
-            acquired = True
-        yield acquired
-    finally:
-        if acquired:
+        fd = None
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            if os.name == "nt":
+                import msvcrt
+                if os.fstat(fd).st_size == 0:
+                    try:
+                        os.write(fd, b" ")
+                    except OSError as exc:
+                        logger.debug("lock init write skipped: %s", exc)
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
-                if lock_path.exists():
-                    raw = lock_path.read_text(encoding="utf-8", errors="replace").strip()
-                    meta = json.loads(raw) if raw else {}
-                    if not isinstance(meta, dict) or meta.get("token") in (None, token):
-                        lock_path.unlink(missing_ok=True)
-            except (OSError, ValueError):
+                payload = json.dumps(
+                    {"pid": os.getpid(), "token": uuid.uuid4().hex, "created_at": time.time()},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, payload)
+                os.ftruncate(fd, len(payload))
+            except OSError as exc:
+                logger.debug("lock metadata write skipped: %s", exc)
+            lock_fd = fd
+        except OSError:
+            if fd is not None:
                 try:
-                    lock_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    os.close(fd)
+                except OSError as exc:
+                    logger.debug("lock fd close skipped: %s", exc)
+        yield lock_fd is not None
+    finally:
+        if lock_fd is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(lock_fd, 0, os.SEEK_SET)
+                    msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError as exc:
+                logger.debug("lock unlock skipped: %s", exc)
+            finally:
+                try:
+                    os.close(lock_fd)
+                except OSError as exc:
+                    logger.debug("lock fd final close skipped: %s", exc)
 
 def is_sqlite_file(file_path) -> bool:
     """判断指定文件是否为合法 SQLite 数据库文件 (扩展名及文件头魔数校验)"""
@@ -500,14 +489,89 @@ def get_file_manifest() -> dict:
             if ignore_patterns and _is_snapshot_ignored(rel, ignore_patterns):
                 continue
             try:
-                manifest[rel] = int(fp.stat().st_mtime)
+                st = fp.stat()
+                manifest[rel] = [int(st.st_mtime_ns), int(st.st_size)]
             except (OSError, PermissionError) as e:
                 logger.debug("stat file failed [%s]: %s", rel, e)
     return manifest
 
+def _load_blob_index(s_dir: Path) -> dict:
+    idx_file = s_dir / ".blob_index.json"
+    if idx_file.exists():
+        try:
+            data = json.loads(idx_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception as e:
+            logger.debug("read blob index failed: %s", e)
+    return {}
+
+
+def _file_sha256(fp: Path) -> str:
+    h = hashlib.sha256()
+    with open(fp, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _link_or_copy_via_blob(
+    src_file: Path,
+    dest_file: Path,
+    blob_dir: Path,
+    blob_index: dict,
+    rel_key: str,
+) -> None:
+    """使用内容寻址硬链接池去重写入快照文件；跨卷或权限受限时自动回落 shutil.copy2。"""
+    dest_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        st = src_file.stat()
+        size = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        cached = blob_index.get(rel_key)
+        sha = ""
+        if (
+            isinstance(cached, list)
+            and len(cached) == 3
+            and cached[0] == size
+            and cached[1] == mtime_ns
+            and isinstance(cached[2], str)
+            and len(cached[2]) == 64
+        ):
+            cand = blob_dir / cached[2][:2] / cached[2]
+            if cand.is_file():
+                sha = cached[2]
+        if not sha:
+            sha = _file_sha256(src_file)
+            blob_index[rel_key] = [size, mtime_ns, sha]
+        blob_path = blob_dir / sha[:2] / sha
+        if not blob_path.is_file():
+            blob_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_blob = blob_path.parent / f".tmp_{sha[:12]}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+            try:
+                shutil.copy2(src_file, tmp_blob)
+                os.replace(tmp_blob, blob_path)
+            except OSError:
+                tmp_blob.unlink(missing_ok=True)
+                raise
+        if dest_file.exists():
+            dest_file.unlink(missing_ok=True)
+        os.link(blob_path, dest_file)
+        return
+    except OSError:
+        shutil.copy2(src_file, dest_file)
+
+
 def do_snapshot(description: str = "常规工程状态快照", trigger: str = "manual") -> dict:
-    """创建当前工程的完整文件快照 (支持 SQLite 在线零锁备份)"""
+    """创建当前工程的完整文件快照 (支持 SQLite 在线零锁备份与硬链接去重池)"""
     s_dir = get_snapshots_dir()
+    blob_dir = s_dir / ".blobs"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    blob_index = _load_blob_index(s_dir)
+
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     millis = int(time.time() * 1000) % 1000
     snapshot_id = f"snap_{timestamp}_{millis:03d}_{os.getpid()}"
@@ -518,6 +582,18 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
     backup_dir.mkdir(parents=True, exist_ok=True)
 
     ignore_patterns = _load_snapshot_ignore_patterns()
+
+    def _copy_fn(src: str, dst: str) -> None:
+        src_p = Path(src)
+        dst_p = Path(dst)
+        if is_sqlite_file(src_p):
+            shutil.copy2(src_p, dst_p)
+            return
+        try:
+            rel_key = src_p.resolve().relative_to(BASE_DIR).as_posix()
+        except ValueError:
+            rel_key = src_p.name
+        _link_or_copy_via_blob(src_p, dst_p, blob_dir, blob_index, rel_key)
 
     def ignore_filter(dir_path, names):
         ignored = set()
@@ -568,7 +644,7 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
                         continue
                     sub_dest = dest_item / sub.name
                     if sub.is_dir():
-                        shutil.copytree(sub, sub_dest, ignore=ignore_filter, dirs_exist_ok=True)
+                        shutil.copytree(sub, sub_dest, ignore=ignore_filter, copy_function=_copy_fn, dirs_exist_ok=True)
                         for root, _, fnames in os.walk(sub_dest):
                             for fn in fnames:
                                 rel = Path(root, fn).relative_to(backup_dir).as_posix()
@@ -580,10 +656,10 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
                             sqlite_databases.append({"relative_path": rel, "tables_count": bck_info.get("tables_count", 0), "size_bytes": bck_info.get("size_bytes", 0)})
                             backed_up_files.append(rel)
                         else:
-                            shutil.copy2(sub, sub_dest)
+                            _link_or_copy_via_blob(sub, sub_dest, blob_dir, blob_index, f".agents/{sub.name}")
                             backed_up_files.append(sub_dest.relative_to(backup_dir).as_posix())
             else:
-                shutil.copytree(item, dest_item, ignore=ignore_filter, dirs_exist_ok=True)
+                shutil.copytree(item, dest_item, ignore=ignore_filter, copy_function=_copy_fn, dirs_exist_ok=True)
                 for root, _, fnames in os.walk(dest_item):
                     for fn in fnames:
                         fp = Path(root) / fn
@@ -602,7 +678,7 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
                 bck_info = online_backup_sqlite(item, dest_item)
                 sqlite_databases.append({"relative_path": item.name, "tables_count": bck_info.get("tables_count", 0), "size_bytes": bck_info.get("size_bytes", 0)})
             else:
-                shutil.copy2(item, dest_item)
+                _link_or_copy_via_blob(item, dest_item, blob_dir, blob_index, item.name)
             backed_up_files.append(item.name)
 
     large_warnings = _collect_large_asset_warnings(backup_dir, backed_up_files)
@@ -627,7 +703,11 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
     compat_file = target_snap_dir / "snapshot_meta.json"
     _atomic_write_json(compat_file, meta)
 
-    # 同步更新最新状态指纹，以便自动变更检测对齐
+    # 同步更新最新状态指纹与 blob 索引，以便自动变更检测对齐
+    try:
+        _atomic_write_json(s_dir / ".blob_index.json", blob_index)
+    except Exception as e:
+        logger.warning("save blob_index.json failed: %s", e)
     try:
         state_file = s_dir / ".last_state.json"
         _atomic_write_json(state_file, get_file_manifest())
@@ -640,11 +720,11 @@ def do_snapshot(description: str = "常规工程状态快照", trigger: str = "m
     print(f"   • 备份文件数: {len(backed_up_files)} 个 (含 SQLite 数据库 {len(sqlite_databases)} 个)")
     return meta
 
-def auto_snapshot(description: str = "", trigger: str = "auto_change", max_auto_keep: int = 50) -> dict:
+def auto_snapshot(description: str = "", trigger: str = "auto_change", max_auto_keep: int = 50, max_chapter_keep: int = 100) -> dict:
     """
     全自动变动检测快照：
     - 比对上次状态指纹，如无任何业务文件变动则毫秒级静默退出；
-    - 若检测到新增或修改，智能识别是否包含章节沉淀（如 NovelCraftAI 每一章、clean_chapters、draft 等）；
+    - 若检测到新增或修改，智能识别是否包含章节沉淀（如 长篇写作工程 每一章、clean_chapters、draft 等）；
     - 自动触发快照，并对冗余的 auto_turn 快照进行滚动修剪，永久保护章节里程碑。
     """
     s_dir = get_snapshots_dir()
@@ -670,17 +750,27 @@ def auto_snapshot(description: str = "", trigger: str = "auto_change", max_auto_
                 logger.warning("init last_state.json baseline failed: %s", e)
             return None
 
+        def _manifest_changed(cur_v, prev_v) -> bool:
+            if isinstance(prev_v, int) and isinstance(cur_v, list) and cur_v:
+                return int(cur_v[0] // 1_000_000_000) != prev_v
+            return cur_v != prev_v
+
         added = [k for k in current_manifest if k not in last_manifest]
-        modified = [k for k in current_manifest if k in last_manifest and current_manifest[k] != last_manifest[k]]
+        modified = [k for k in current_manifest if k in last_manifest and _manifest_changed(current_manifest[k], last_manifest[k])]
         deleted = [k for k in last_manifest if k not in current_manifest]
         changed = added + modified + deleted
 
         if not changed:
             return None
 
-        # 智能识别是否为章节沉淀 / 核心文学产物 (如 NovelCraftAI 产物)
-        chapter_keywords = ["第", "章", "chapter", "clean_chapters", "outputs", "draft", "story"]
-        ch_files = [f for f in changed if any(kw in f.lower() for kw in chapter_keywords)]
+        # 仅当工作区明确处于小说写作模式 (.agents/novel_mode 或存在 clean_chapters/) 时识别章节里程碑
+        _chapter_re = re.compile(r"(?:^|/)(?:clean_chapters|chapters)/|第\s*\d+\s*章")
+        is_novel_project = (
+            (BASE_DIR / ".agents" / "novel_mode").exists()
+            or (BASE_DIR / "clean_chapters").is_dir()
+            or any("clean_chapters/" in f.replace("\\", "/") for f in changed)
+        )
+        ch_files = [f for f in changed if is_novel_project and _chapter_re.search(f.replace("\\", "/"))]
 
         final_trigger = trigger
         if ch_files:
@@ -693,12 +783,18 @@ def auto_snapshot(description: str = "", trigger: str = "auto_change", max_auto_
 
         snap_meta = do_snapshot(description=final_desc, trigger=final_trigger)
 
-        # 滚动修剪过多的轻微 auto_turn 快照（永远保护 auto_chapter, manual, upgrade, safety 快照）
+        # 滚动修剪过多的轻微 auto_turn 与超限 auto_chapter 快照（保护 manual, upgrade, safety 快照）
         try:
             snaps = list_snapshots(display=False)
             auto_turn_snaps = [s for s in snaps if s.get("trigger") in ["auto_turn", "auto_change"]]
             if len(auto_turn_snaps) > max_auto_keep:
                 for old_s in auto_turn_snaps[max_auto_keep:]:
+                    old_dir = s_dir / old_s.get("snapshot_id", "")
+                    if old_dir.exists():
+                        shutil.rmtree(old_dir, ignore_errors=True)
+            auto_ch_snaps = [s for s in snaps if s.get("trigger") == "auto_chapter"]
+            if len(auto_ch_snaps) > max_chapter_keep:
+                for old_s in auto_ch_snaps[max_chapter_keep:]:
                     old_dir = s_dir / old_s.get("snapshot_id", "")
                     if old_dir.exists():
                         shutil.rmtree(old_dir, ignore_errors=True)

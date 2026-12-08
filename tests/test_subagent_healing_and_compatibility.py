@@ -18,6 +18,8 @@ import pytest
 from agy_builder.subagent_manager import SubagentManager, DEFAULT_SUBAGENTS, SUBAGENT_ALIASES
 from agy_builder.gatekeeper import Gatekeeper
 
+pytestmark = pytest.mark.slow
+
 
 class TestSubagentHealingAndCompatibility:
     """子代理多轨兼容与零破坏装配验证"""

@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+
+import pytest
+pytestmark = pytest.mark.fleet
 """Tests for safe manage.py synchronization across mother port and fleet apps."""
 import hashlib
 import py_compile
@@ -46,7 +49,7 @@ def test_01_sync_manage_py_updates_stock_legacy_and_compiles(tmp_path, monkeypat
     assert res["status"] == "updated"
     updated_text = manage_file.read_text(encoding="utf-8")
     assert _norm_lf(updated_text) == _norm_lf(get_manage_py_content())
-    assert "O_EXCL" in updated_text
+    assert "msvcrt.locking" in updated_text and "fcntl.flock" in updated_text
     assert "_atomic_write_json" in updated_text
     py_compile.compile(str(manage_file), doraise=True)
 
@@ -124,4 +127,4 @@ def test_04_mother_port_manage_py_is_synced_with_template():
     """Verify mother port root manage.py matches MANAGE_PY_TEMPLATE with O_EXCL lock."""
     root_manage = (PROJECT_ROOT / "manage.py").read_text(encoding="utf-8")
     assert _norm_lf(root_manage) == _norm_lf(get_manage_py_content())
-    assert "O_EXCL" in root_manage
+    assert "msvcrt.locking" in root_manage and "fcntl.flock" in root_manage

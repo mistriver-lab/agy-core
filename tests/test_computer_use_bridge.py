@@ -11,6 +11,9 @@ from agy_builder.computer_use_bridge import (
     ComputerUseBridge,
 )
 
+import pytest
+pytestmark = pytest.mark.slow
+
 
 def test_screen_viewport_normalization():
     vp = ScreenViewport(width=1920, height=1080)

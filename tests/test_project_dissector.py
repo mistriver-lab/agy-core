@@ -15,6 +15,8 @@ import pytest
 from pathlib import Path
 from agy_builder.project_dissector import ProjectDissector
 
+pytestmark = pytest.mark.slow
+
 def test_ast_skeleton_stripping_and_xml_wrap():
     dissector = ProjectDissector()
     py_code = '''# module header

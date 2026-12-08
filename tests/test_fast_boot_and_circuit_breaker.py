@@ -8,6 +8,8 @@ import pytest
 from pathlib import Path
 from agy_builder.gatekeeper import AGYGatekeeper
 
+pytestmark = pytest.mark.slow
+
 def test_preflight_deterministic_speed_and_structure(tmp_path):
     """验证 gatekeeper.preflight() 具有确定性高内聚结构并在 500ms 内极速返回"""
     gk = AGYGatekeeper()

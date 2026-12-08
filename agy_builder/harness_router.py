@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .routing_patterns import MICRO_EDIT_RE as _MICRO_EDIT_RE
 
 _CONCEPT_QUESTION_RE = re.compile(
     r"^\s*(?:什么是|啥是|解释一下|解释下|介绍一下|介绍下|聊聊|请问|如何理解|怎么理解|为什么叫|对比一下)"
@@ -19,11 +22,6 @@ _CONCEPT_QUESTION_RE = re.compile(
 
 _EXECUTION_SIGNAL_RE = re.compile(
     r"(?:扫描|全仓|批量|逐个|同时|并行开发|开蜂群|分别重构|分别实现|从零设计|重设计|深度排查|修绿|迁移|拷打|对齐需求|别写代码)",
-    re.IGNORECASE,
-)
-
-_MICRO_EDIT_RE = re.compile(
-    r"(?:这\s*\d+\s*行|改浅|改深|调一下颜色|拼写错误|错别字|加一个可选字段|加个字段|单行|注释|微调)",
     re.IGNORECASE,
 )
 
@@ -82,12 +80,24 @@ _DESIGN_SPEC_RE = re.compile(
     re.IGNORECASE,
 )
 
+_WEB_OFFLOAD_EXCLUDE_RE = re.compile(r"(?:接外脑球|收外脑方案)", re.IGNORECASE)
+
+_WEB_OFFLOAD_RE = re.compile(
+    r"(?:"
+    r"(?:(?:[2-9]\d|\d{3,})\s*页|超长(?:文档|PDF|标书|规范|合同)|几十页|百页).*(?:拆解|提取|梳理|总结|清单|分析|研读)"
+    r"|(?:预?拆解|提取|梳理).*(?:(?:[2-9]\d|\d{3,})\s*页|超长(?:文档|PDF|标书|规范|合同)|几十页|百页)"
+    r"|翻(?:一下|一翻)?.*(?:旧章|旧稿|前\s*\d+\s*章|前面.*章)|核对.*(?:伏笔|时间线)|卡文.*(?:反转|脑暴)|(?:高自由度|放飞).*(?:细纲|脑暴|文风)"
+    r"|全局架构体检|全库.*(?:体检|评级|诊断)|架构体检(?:与|和)?评级|跨多?文件.*(?:疑难|会诊|排错)|先别改代码.*(?:体检|诊断|方案)"
+    r")",
+    re.IGNORECASE,
+)
+
 
 @dataclass
 class HarnessDecision:
     """X 轴 Harness 执行拓扑判别结果。"""
 
-    action: str = "none"  # none | workflow | swarm | grill | design_spec | slash_hint
+    action: str = "none"  # none | workflow | swarm | grill | design_spec | slash_hint | web_offload
     confidence: float = 0.0
     reason: str = ""
     recommended_tool: str = ""
@@ -132,7 +142,7 @@ class HarnessNecessityGate:
 
         has_high_order_signal = any(
             rx.search(text)
-            for rx in (_BATCH_TARGET_RE, _SWARM_RE, _TEAMWORK_RE, _BOOST_RE, _GOAL_RE, _GRILL_RE, _DESIGN_SPEC_RE)
+            for rx in (_BATCH_TARGET_RE, _SWARM_RE, _TEAMWORK_RE, _BOOST_RE, _GOAL_RE, _GRILL_RE, _DESIGN_SPEC_RE, _WEB_OFFLOAD_RE)
         )
         if _MICRO_EDIT_RE.search(text) and not has_high_order_signal:
             return HarnessDecision(reason="micro_or_single_file_edit")
@@ -152,7 +162,12 @@ class HarnessNecessityGate:
             )
 
         # 纯只读查询绝不拉起重型多写编排
-        if _READONLY_LOOKUP_RE.search(text) and not _WRITE_ACTION_RE.search(text) and not _AUDIT_PIPELINE_RE.search(text):
+        if (
+            _READONLY_LOOKUP_RE.search(text)
+            and not _WRITE_ACTION_RE.search(text)
+            and not _AUDIT_PIPELINE_RE.search(text)
+            and not _WEB_OFFLOAD_RE.search(text)
+        ):
             return HarnessDecision(reason="readonly_lookup_no_orchestration")
 
         # Stage 2: Structural Necessity Threshold
@@ -226,11 +241,12 @@ class HarnessNecessityGate:
                 )
 
         if _BATCH_TARGET_RE.search(text) and _AUDIT_PIPELINE_RE.search(text):
-            template = (
-                ".agents/workflows/fleet_drift_audit.py"
-                if re.search(r"工程|fleet|STATE\.md|hooks\.json", text, re.IGNORECASE)
-                else ".agents/workflows/parallel_code_audit.py"
-            )
+            fleet_tpl = ".agents/workflows/fleet_drift_audit.py"
+            parallel_tpl = ".agents/workflows/parallel_code_audit.py"
+            if re.search(r"工程|fleet|STATE\.md|hooks\.json", text, re.IGNORECASE) and (Path.cwd() / fleet_tpl).is_file():
+                template = fleet_tpl
+            else:
+                template = parallel_tpl
             return HarnessDecision(
                 action="workflow",
                 confidence=0.92,
@@ -254,6 +270,20 @@ class HarnessNecessityGate:
                     "检测到从零构建多页视觉规范/宣传片诉求",
                     "建议先沉淀 `DESIGN.md` 视觉契约；如需专业界面与 Remotion 流水线可选装 `stitch` MCP",
                 ),
+            )
+
+        if _WEB_OFFLOAD_RE.search(text) and not _WEB_OFFLOAD_EXCLUDE_RE.search(text):
+            return HarnessDecision(
+                action="web_offload",
+                confidence=0.89,
+                reason="high_read_long_context_or_brainstorm_offload",
+                recommended_tool="agy-web-mcp",
+                recommended_skill="agy-os",
+                advisory_text=_build_advisory(
+                    "检测到高读低写/超长上下文/重脑暴任务",
+                    "可优先外包给走独立 PRO/AI Studio 额度的 Gemini 网页外脑(agy-web-mcp)只读分析并传回方案，本窗口仅“接外脑球”落盘验绿",
+                ),
+                user_markdown="🌐 **可选外脑分流**：此类高读/长上下文/重脑暴活可先交 Gemini 网页外脑（`agy-web-mcp`）省本地额度，分析完回本窗口说 **“接外脑球”** 落盘验收。",
             )
 
         return HarnessDecision(reason="default_single_track")

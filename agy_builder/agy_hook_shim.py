@@ -203,7 +203,7 @@ def main() -> None:
             log_home = home if home is not None else _resolve_home()
             _log_failure(log_home, action, traceback.format_exc())
         except BaseException:  # intentional: fail-open 故障日志路径解析失败时绝不阻断放行
-            return
+            pass
         out = _fail_open_output(action)
         if out:
             try:

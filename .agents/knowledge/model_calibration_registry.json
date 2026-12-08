@@ -1,97 +1,151 @@
 {
   "schema_version": "1.0.0",
-  "official_doc_synced_at": "2026-12-03",
   "entries": [
     {
       "task_id": "mobile_ipa_build",
       "domain_profile": "mobile_ipa_build",
-      "workspace_hints": ["ipa开发"],
-      "keywords": ["ipa", "entitlements", "重签名", "ios打包", "provisioning", "xcode", "闪退"],
+      "workspace_hints": [],
+      "keywords": [
+        "ipa",
+        "entitlements",
+        "重签名",
+        "ios打包",
+        "provisioning",
+        "xcode",
+        "闪退"
+      ],
       "tier": "L3",
       "recommended_model": "Gemini 4 Neon (High)",
       "thinking_level": "high",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《ipa开发》工程实盘：iOS 重签名/Entitlements/Mach-O 排错需跨日志与配置多条件定位，Neon High 一次定位率高且不臃肿。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "creative_writing_de_ai",
       "domain_profile": "creative_writing_de_ai",
-      "workspace_hints": ["手打写作台", "NovelCraftAI", "红楼", "红楼_审查者", "姐姐"],
-      "keywords": ["去ai味", "去aigc", "降维去ai", "网文正文", "黄金三章", "章节重写", "高风险片段", "文笔精修"],
+      "workspace_hints": [],
+      "keywords": [
+        "去ai味",
+        "去aigc",
+        "降维去ai",
+        "网文正文",
+        "黄金三章",
+        "章节重写",
+        "高风险片段",
+        "文笔精修"
+      ],
       "tier": "L3",
       "recommended_model": "Claude Sonnet 5.5 (thinking)",
       "thinking_level": "high",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《手打写作台》《NovelCraftAI》《红楼》实盘 + 官方模型矩阵：文学叙事与去 AI 重铸优先 Claude Sonnet 5.5 / Gemini 4 Neon High。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "minigame_miniprogram",
       "domain_profile": "minigame_miniprogram",
-      "workspace_hints": ["minigame-merge-lab", "miniprogram-booking-lab"],
-      "keywords": ["小游戏", "小程序", "合并游戏", "碰撞消除", "关卡脚本", "预约系统", "wx."],
+      "workspace_hints": [],
+      "keywords": [
+        "小游戏",
+        "小程序",
+        "合并游戏",
+        "碰撞消除",
+        "关卡脚本",
+        "预约系统",
+        "wx."
+      ],
       "tier": "L2",
       "recommended_model": "Gemini 4 Hydrogen (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《minigame-merge-lab》《miniprogram-booking-lab》实盘：单模块玩法逻辑与单页交互用 Hydrogen Medium 吞吐快且省额。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "office_form_micro",
       "domain_profile": "office_form_micro",
-      "workspace_hints": ["办公文档工坊", "工器具11.15"],
-      "keywords": ["处罚通知单", "清退通知单", "安全教育卡", "安全管理协议", "塞签名", "填表", "单页通知单"],
+      "workspace_hints": [],
+      "keywords": [
+        "处罚通知单",
+        "清退通知单",
+        "安全教育卡",
+        "安全管理协议",
+        "塞签名",
+        "填表",
+        "单页通知单"
+      ],
       "tier": "L2",
       "recommended_model": "Gemini 4 Hydrogen (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《办公文档工坊》及 SPEC-13 三检实盘：单页表单填图严禁开 Orchestrator，Hydrogen Medium 配合脚本三检 100% 准确。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "tender_audit_compliance",
       "domain_profile": "tender_audit_compliance",
-      "workspace_hints": ["四个标书", "配网基建智能核验系统", "35kV阿扎河变网架完善工程"],
-      "keywords": ["百页标书", "跨册交叉反证", "招标文件", "技术规范书", "交叉反证体检", "总分册"],
+      "workspace_hints": [],
+      "keywords": [
+        "百页标书",
+        "跨册交叉反证",
+        "招标文件",
+        "技术规范书",
+        "交叉反证体检",
+        "总分册"
+      ],
       "tier": "L4",
       "recommended_model": "Orchestrator (Neon / Carbon)",
       "thinking_level": "high",
       "allow_orchestrator": true,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《四个标书》《配网基建智能核验系统》实盘 + 官方 Orchestrator 文档：百页标书跨册反证必须启用双脑协同。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "localization_media_ops",
       "domain_profile": "localization_media_ops",
-      "workspace_hints": ["汉化", "野外生存视频搬运台", "蛙蛙重生短剧"],
-      "keywords": ["汉化", "本地化", "批量翻译", "菜单字符串", "视频搬运", "短剧字幕", "压图"],
+      "workspace_hints": [],
+      "keywords": [
+        "汉化",
+        "本地化",
+        "批量翻译",
+        "菜单字符串",
+        "视频搬运",
+        "短剧字幕",
+        "压图"
+      ],
       "tier": "L1",
       "recommended_model": "Gemini 4 Hydrogen (Low)",
       "thinking_level": "low",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
-      "evidence": "个人桌面《汉化》《野外生存视频搬运台》实盘 + 官方 thinking=low 指南：批量翻译、字符串本地化与字幕整理用 Hydrogen Low 最省额。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     },
     {
       "task_id": "concurrency_deadlock_reasoning",
       "domain_profile": "hard_concurrency_debugging",
-      "workspace_hints": ["项目构建器", "AGY-OS"],
-      "keywords": ["并发死锁", "状态机死锁", "竞态", "race condition", "法条抠字眼"],
+      "workspace_hints": [],
+      "keywords": [
+        "并发死锁",
+        "状态机死锁",
+        "竞态",
+        "race condition",
+        "法条抠字眼"
+      ],
       "tier": "L3",
       "recommended_model": "Gemini 4 Neon (High / Extra)",
       "thinking_level": "extra",
       "allow_orchestrator": false,
       "source_level": "A_official",
-      "evidence": "A级官方 docs/models.md：高难逻辑/死锁先用 Neon High，遇到瓶颈点射 Extra (xhigh)，必要时再升 Carbon Medium。",
+      "evidence": "",
       "updated_at": "2026-12-03"
     }
-  ]
+  ],
+  "official_doc_synced_at": "2026-12-03"
 }

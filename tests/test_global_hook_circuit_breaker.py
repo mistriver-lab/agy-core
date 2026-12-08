@@ -346,6 +346,20 @@ class TestGlobalHookCircuitBreaker(unittest.TestCase):
             })
             self.assertEqual(res.get("decision"), "deny", f"Expected deny for dangerous/clone cmd: {cmd}")
 
+        # 3. 多空格危险指令变体与 run_command 改写线上 hooks.json 必须硬拦截
+        extra_blocked_cmds = [
+            "echo '{}' > ~/.gemini/config/hooks.json",
+            "rm -rf  /",
+            "git push -f origin main",
+        ]
+        for cmd in extra_blocked_cmds:
+            res = handle_pre_tool_use({
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                "stepIdx": 3,
+                "workspacePaths": [str(self.workspace_dir)],
+            })
+            self.assertEqual(res.get("decision"), "deny", f"Expected deny for cmd: {cmd}")
+
 
 if __name__ == "__main__":
     unittest.main()

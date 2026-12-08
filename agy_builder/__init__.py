@@ -1,44 +1,40 @@
 """
-Antigravity 2.0 & Gemini Project Builder Package
+Antigravity 2.0 & Gemini Project Builder Package (PEP 562 Lazy Exports)
 """
-from .host_radar import HostEnvironmentInspector, UpdateRadar, FleetDoctor
-from .upgrader import ProjectUpgrader
-from .generator import AntigravityProjectGenerator
-from .snapshot_manager import SnapshotManager
-from .expert_engine import (
-    AssetFingerprinter,
-    ExpertRegistry,
-    ComplexityGate,
-    DeliberationEngine,
-    LessonsLearnedFeed,
-    ExpertEngine,
-    DomainType,
-    ComplexityLevel
-)
-
-from .naming_scout import NamingScout, NamingProposal
-from .retro_engine import RetroEngine
-from .checkpointer import IncrementalCheckpointer
+import importlib
+from typing import Any
 
 __version__ = "2.3.0"
-__all__ = [
-    "HostEnvironmentInspector",
-    "UpdateRadar",
-    "FleetDoctor",
-    "ProjectUpgrader",
-    "AntigravityProjectGenerator",
-    "SnapshotManager",
-    "AssetFingerprinter",
-    "ExpertRegistry",
-    "ComplexityGate",
-    "DeliberationEngine",
-    "LessonsLearnedFeed",
-    "ExpertEngine",
-    "DomainType",
-    "ComplexityLevel",
-    "NamingScout",
-    "NamingProposal",
-    "RetroEngine",
-    "IncrementalCheckpointer"
-]
 
+_LAZY_EXPORTS = {
+    "HostEnvironmentInspector": (".host_radar", "HostEnvironmentInspector"),
+    "UpdateRadar": (".host_radar", "UpdateRadar"),
+    "FleetDoctor": (".host_radar", "FleetDoctor"),
+    "ProjectUpgrader": (".upgrader", "ProjectUpgrader"),
+    "AntigravityProjectGenerator": (".generator", "AntigravityProjectGenerator"),
+    "SnapshotManager": (".snapshot_manager", "SnapshotManager"),
+    "AssetFingerprinter": (".expert_engine", "AssetFingerprinter"),
+    "ExpertRegistry": (".expert_engine", "ExpertRegistry"),
+    "ComplexityGate": (".expert_engine", "ComplexityGate"),
+    "DeliberationEngine": (".expert_engine", "DeliberationEngine"),
+    "LessonsLearnedFeed": (".expert_engine", "LessonsLearnedFeed"),
+    "ExpertEngine": (".expert_engine", "ExpertEngine"),
+    "DomainType": (".expert_engine", "DomainType"),
+    "ComplexityLevel": (".expert_engine", "ComplexityLevel"),
+    "NamingScout": (".naming_scout", "NamingScout"),
+    "NamingProposal": (".naming_scout", "NamingProposal"),
+    "RetroEngine": (".retro_engine", "RetroEngine"),
+    "IncrementalCheckpointer": (".checkpointer", "IncrementalCheckpointer"),
+}
+
+__all__ = list(_LAZY_EXPORTS.keys())
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module(spec[0], __name__)
+    val = getattr(mod, spec[1])
+    globals()[name] = val
+    return val

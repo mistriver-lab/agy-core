@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import py_compile
 import re
@@ -26,6 +27,9 @@ _DOC_ABS_LINK_RE = re.compile(
 )
 _DOC_DESKTOP_RE = re.compile(
     r"[A-Za-z]:(?:[/\\]{1,2})[Uu]sers(?:[/\\]{1,2})[^/\\`\"'\s]+(?:[/\\]{1,2})Desktop"
+)
+_DOC_GEMINI_RE = re.compile(
+    r"[A-Za-z]:(?:[/\\]{1,2})[Uu]sers(?:[/\\]{1,2})[^/\\`\"'\s]+(?:[/\\]{1,2})\.gemini"
 )
 
 # 本地私有垂直业务模块：绝不进入公版仓库
@@ -110,6 +114,9 @@ HOST_COUPLED_TESTS: frozenset[str] = frozenset(
         "test_media_qa_subagents.py",
         "test_gemini4_quota_guard.py",
         "test_tiered_test_impact_analyzer.py",
+        "test_rule11_and_inheritance_spec.py",
+        "test_specification_audit.py",
+        "test_testing_module_upgrade.py",
     }
 )
 
@@ -484,6 +491,71 @@ trigger: always_on
 """
 
 
+_PUBLIC_FRAMEWORK_NAMES = frozenset({"AGY-OS", "项目构建器", "agy-core"})
+
+
+def render_public_calibration_registry(src_file: Optional[Path] = None) -> str:
+    """生成脱敏后的公版模型校准台账 JSON（清空所有私有 workspace_hints 与个人桌面实盘 evidence）。"""
+    data: Dict[str, Any] = {"schema_version": "1.0.0", "entries": []}
+    if src_file is not None and Path(src_file).is_file():
+        try:
+            loaded = json.loads(Path(src_file).read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                data["schema_version"] = loaded.get("schema_version", "1.0.0")
+                if loaded.get("official_doc_synced_at"):
+                    data["official_doc_synced_at"] = loaded["official_doc_synced_at"]
+                clean_entries = []
+                for entry in loaded.get("entries", []):
+                    if not isinstance(entry, dict):
+                        continue
+                    c_entry = dict(entry)
+                    c_entry["workspace_hints"] = []
+                    c_entry["evidence"] = ""
+                    clean_entries.append(c_entry)
+                data["entries"] = clean_entries
+        except (OSError, ValueError) as exc:
+            logger.debug("读取公版/校准配置失败: %s", exc)
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def _collect_private_forbidden_tokens(source_root: Path) -> List[str]:
+    """动态收集本地私有工程名禁词（绝不硬编码在公版源码中）。"""
+    tokens: List[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: Any) -> None:
+        s = str(tok or "").strip()
+        if len(s) >= 4 and s not in _PUBLIC_FRAMEWORK_NAMES and s not in seen:
+            seen.add(s)
+            tokens.append(s)
+
+    cal_file = source_root / ".agents" / "knowledge" / "model_calibration_registry.json"
+    if cal_file.is_file():
+        try:
+            loaded = json.loads(cal_file.read_text(encoding="utf-8", errors="replace"))
+            for entry in loaded.get("entries", []) if isinstance(loaded, dict) else []:
+                if isinstance(entry, dict):
+                    for hint in entry.get("workspace_hints", []) or []:
+                        _add(hint)
+        except (OSError, ValueError) as exc:
+            logger.debug("读取公版/校准配置失败: %s", exc)
+
+    priv_file = Path.home() / ".gemini" / "antigravity" / "knowledge" / "private_forbidden_tokens.json"
+    if priv_file.is_file():
+        try:
+            loaded = json.loads(priv_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, list):
+                for item in loaded:
+                    _add(item)
+            elif isinstance(loaded, dict):
+                for item in loaded.get("tokens", []) or []:
+                    _add(item)
+        except (OSError, ValueError) as exc:
+            logger.debug("读取公版/校准配置失败: %s", exc)
+
+    return tokens
+
+
 class OpenSourceExporter:
     """确定性导出与校验公版开源仓库树。"""
 
@@ -536,8 +608,10 @@ class OpenSourceExporter:
             if sanitize_markdown_paths and src_file.suffix.lower() == ".md":
                 cleaned = _DOC_ABS_LINK_RE.sub("", text)
                 cleaned = _DOC_DESKTOP_RE.sub("~/Desktop", cleaned)
+                cleaned = _DOC_GEMINI_RE.sub("~/.gemini", cleaned)
                 leak = cls._has_leak(cleaned, forbidden_tokens)
                 if leak:
+                    logger.warning("公版脱敏排除白名单文档 [%s]: %s", rel_label, leak)
                     excluded_files.append({"path": rel_label, "reason": leak})
                     return
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
@@ -583,10 +657,13 @@ class OpenSourceExporter:
 
         copied_files: List[str] = []
         excluded_files: List[Dict[str, str]] = []
+        effective_forbidden_tokens: List[str] = list(
+            dict.fromkeys([*(forbidden_tokens or ()), *_collect_private_forbidden_tokens(src)])
+        )
 
         # 1. 复制根目录开源工程件与通用脚本
         for rel in ROOT_PUBLIC_FILES + PUBLIC_WORKFLOW_FILES + PUBLIC_SCRIPT_FILES:
-            cls._copy_clean_file(src / rel, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+            cls._copy_clean_file(src / rel, out / rel, rel, copied_files, excluded_files, effective_forbidden_tokens)
 
         # 2. 生成洁净公版 README.md、终端演示 SVG、初始 STATE.md 与 CHANGELOG.md
         (out / "README.md").write_text(render_public_readme(), encoding="utf-8")
@@ -605,20 +682,40 @@ class OpenSourceExporter:
         if agy_src.is_dir():
             for py_f in sorted(agy_src.glob("*.py")):
                 cls._copy_clean_file(
-                    py_f, out / "agy" / py_f.name, f"agy/{py_f.name}", copied_files, excluded_files, forbidden_tokens
+                    py_f, out / "agy" / py_f.name, f"agy/{py_f.name}", copied_files, excluded_files, effective_forbidden_tokens
                 )
 
-        # 4. 复制 agy_builder/ 通用模块（严格排除私有垂直业务模块）
+        # 4. 复制 agy_builder/ 通用模块（含子包 commands/、templates/ 与 model_catalog.json，严格过泄漏门禁）
         builder_src = src / "agy_builder"
         if builder_src.is_dir():
-            for py_f in sorted(builder_src.glob("*.py")):
-                if py_f.name in PRIVATE_VERTICAL_MODULES:
-                    excluded_files.append({"path": f"agy_builder/{py_f.name}", "reason": "private_vertical_module"})
+            builder_items: List[Path] = list(sorted(builder_src.glob("*.py")))
+            cat_file = builder_src / "model_catalog.json"
+            if cat_file.is_file():
+                builder_items.append(cat_file)
+            for sub_pkg in ("commands", "templates"):
+                sub_dir = builder_src / sub_pkg
+                if sub_dir.is_dir():
+                    for item in sorted(sub_dir.iterdir()):
+                        if item.is_file() and item.name != "__pycache__" and not item.name.endswith(".pyc"):
+                            builder_items.append(item)
+            for item in builder_items:
+                rel_sub = item.relative_to(builder_src).as_posix()
+                if item.name in PRIVATE_VERTICAL_MODULES:
+                    excluded_files.append({"path": f"agy_builder/{rel_sub}", "reason": "private_vertical_module"})
                     continue
-                dst_f = out / "agy_builder" / py_f.name
-                dst_f.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(py_f, dst_f)
-                copied_files.append(f"agy_builder/{py_f.name}")
+                before_excluded = len(excluded_files)
+                cls._copy_clean_file(
+                    item,
+                    out / "agy_builder" / rel_sub,
+                    f"agy_builder/{rel_sub}",
+                    copied_files,
+                    excluded_files,
+                    effective_forbidden_tokens,
+                )
+                if len(excluded_files) > before_excluded:
+                    raise RuntimeError(
+                        f"公版导出阻断：通用模块 agy_builder/{rel_sub} 检测到泄漏: {excluded_files[-1]['reason']}"
+                    )
 
         # 5. 若宿主机存在 AGY-OS/agy_os 且通过 AST 反虚伪扫描，合并其纯微内核包
         agy_os_pkg = sub_root / "agy_os"
@@ -652,7 +749,7 @@ class OpenSourceExporter:
                     f".agents/{file_name}",
                     copied_files,
                     excluded_files,
-                    forbidden_tokens,
+                    effective_forbidden_tokens,
                 )
             for subdir in PUBLIC_AGENT_SUBDIRS:
                 sd = agents_src / subdir
@@ -660,7 +757,7 @@ class OpenSourceExporter:
                     for item in sorted(sd.rglob("*")):
                         if item.is_file() and "__pycache__" not in item.parts:
                             rel = item.relative_to(src).as_posix()
-                            cls._copy_clean_file(item, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+                            cls._copy_clean_file(item, out / rel, rel, copied_files, excluded_files, effective_forbidden_tokens)
             for skill_name in PUBLIC_AGENT_SKILLS:
                 sk_dir = agents_src / "skills" / skill_name
                 if sk_dir.is_dir():
@@ -673,13 +770,16 @@ class OpenSourceExporter:
                                 rel,
                                 copied_files,
                                 excluded_files,
-                                forbidden_tokens,
+                                effective_forbidden_tokens,
                                 sanitize_markdown_paths=True,
                             )
             cal_reg = agents_src / "knowledge" / "model_calibration_registry.json"
             if cal_reg.is_file():
                 rel = cal_reg.relative_to(src).as_posix()
-                cls._copy_clean_file(cal_reg, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+                cal_out = out / rel
+                cal_out.parent.mkdir(parents=True, exist_ok=True)
+                cal_out.write_text(render_public_calibration_registry(cal_reg), encoding="utf-8")
+                copied_files.append(rel)
             mcp_cfg_out = out / ".agents" / "mcp_config.json"
             if not mcp_cfg_out.exists():
                 mcp_cfg_out.parent.mkdir(parents=True, exist_ok=True)
@@ -700,7 +800,7 @@ class OpenSourceExporter:
                     "docs/ENGINEERING_SPECIFICATION.md",
                     copied_files,
                     excluded_files,
-                    forbidden_tokens,
+                    effective_forbidden_tokens,
                     sanitize_markdown_paths=True,
                 )
             specs_dir = docs_src / "specs"
@@ -714,7 +814,7 @@ class OpenSourceExporter:
                             rel,
                             copied_files,
                             excluded_files,
-                            forbidden_tokens,
+                            effective_forbidden_tokens,
                             sanitize_markdown_paths=True,
                         )
 
@@ -723,7 +823,7 @@ class OpenSourceExporter:
         exported_test_count = 0
         if tests_src.is_dir():
             for test_f in sorted(tests_src.glob("*.py")):
-                ok, reason = cls._is_test_portable(test_f, forbidden_tokens)
+                ok, reason = cls._is_test_portable(test_f, effective_forbidden_tokens)
                 if not ok:
                     excluded_files.append({"path": f"tests/{test_f.name}", "reason": reason})
                     continue
@@ -738,13 +838,13 @@ class OpenSourceExporter:
                 for fix_f in sorted(fixtures_src.rglob("*")):
                     if fix_f.is_file() and "__pycache__" not in fix_f.parts:
                         rel = fix_f.relative_to(src).as_posix()
-                        cls._copy_clean_file(fix_f, out / rel, rel, copied_files, excluded_files, forbidden_tokens)
+                        cls._copy_clean_file(fix_f, out / rel, rel, copied_files, excluded_files, effective_forbidden_tokens)
 
-        # 9. 强制出口门禁 A: 隐私与硬编码路径扫描
+        # 9. 强制出口门禁 A: 隐私与硬编码路径扫描（覆盖 JSON 与 TXT）
         scan_targets: List[Path] = []
-        for ext in ("*.py", "*.md", "*.toml", "*.yml", "*.yaml", "*.example"):
+        for ext in ("*.py", "*.md", "*.toml", "*.yml", "*.yaml", "*.example", "*.json", "*.txt"):
             scan_targets.extend(out.rglob(ext))
-        leaks = scan_portability_leaks(scan_targets, forbidden_tokens=forbidden_tokens)
+        leaks = scan_portability_leaks(scan_targets, forbidden_tokens=effective_forbidden_tokens)
         if leaks:
             raise RuntimeError(f"公版导出阻断：检测到可移植性/隐私泄漏: {leaks}")
 

@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+
+import pytest
+pytestmark = pytest.mark.slow
 """
 本地 SQLite 状态数据库与代码文件双模快照协同回退自动化测试
 严格遵循实证先行 (先红后绿 TDD 铁律)：

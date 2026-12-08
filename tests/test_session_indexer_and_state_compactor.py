@@ -13,6 +13,9 @@ from pathlib import Path
 from agy_builder.state_manager import StateManager
 from agy_builder.session_indexer import SessionIndexer
 
+import pytest
+pytestmark = pytest.mark.slow
+
 
 class TestSessionIndexerAndStateCompactor(unittest.TestCase):
     def setUp(self):
