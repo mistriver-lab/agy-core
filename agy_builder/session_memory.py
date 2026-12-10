@@ -121,6 +121,26 @@ _TRIVIAL_COMBO_RE = re.compile(
     r"ok|okay|yes|go|ahead|continue|proceed|resume|do\s+it|lgtm|confirm|[\s,，、.!！?？;；])+$",
     re.IGNORECASE,
 )
+_TECH_ENTITY_RE = re.compile(r"[a-zA-Z0-9_./\\-]{3,}|P[0-2]|SPEC", re.IGNORECASE)
+_TRIVIAL_CHAT_PATTERNS = (
+    "链接上了",
+    "给我命令",
+    "还有未修复",
+    "开始吧",
+    "全部修复",
+    "都完事",
+    "完事了",
+    "都执行",
+    "接外脑球",
+    "收外脑方案",
+    "好了吗",
+    "搞定了吗",
+    "怎么样",
+    "什么情况",
+    "继续执行",
+)
+DECISION_MAX_AGE_REVISIONS = 50
+MAX_ACTIVE_DECISIONS = 8
 
 
 def _is_substantive_goal_prompt(prompt: str) -> bool:
@@ -142,6 +162,11 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
         return False
     if _TRIVIAL_COMBO_RE.match(cleaned):
         return False
+    if len(cleaned) <= 20 and not _TECH_ENTITY_RE.search(cleaned):
+        if any(pat in cleaned for pat in _TRIVIAL_CHAT_PATTERNS):
+            return False
+        if text.endswith(("?", "？")) and len(cleaned) <= 12:
+            return False
     return True
 
 
@@ -372,6 +397,24 @@ class SessionMemoryManager:
                 next_revision = prev_rev + 1
                 slot_data["revision"] = next_revision
 
+                # 对 decisions 执行版本 TTL 淘汰与活跃上限裁剪，防止陈旧决策永久滞留
+                pruned_decisions: List[Dict[str, Any]] = []
+                for dec in slot_data["handover"].get("decisions", []) or []:
+                    if not isinstance(dec, dict):
+                        continue
+                    dec_rev = dec.get("rev")
+                    if dec_rev is None:
+                        dec["rev"] = next_revision
+                        pruned_decisions.append(dec)
+                    else:
+                        try:
+                            age = next_revision - int(dec_rev)
+                        except (TypeError, ValueError):
+                            age = 0
+                        if age <= DECISION_MAX_AGE_REVISIONS:
+                            pruned_decisions.append(dec)
+                slot_data["handover"]["decisions"] = pruned_decisions[-MAX_ACTIVE_DECISIONS:]
+
                 _atomic_write_json(slot_file, slot_data)
                 latest_payload = {
                     "latest_cid": cid,
@@ -471,6 +514,10 @@ class SessionMemoryManager:
                 text = item.get("text", "")
                 if any(kw and kw in text for kw in resolve_items):
                     item["status"] = "resolved"
+            ho["decisions"] = [
+                d for d in ho["decisions"]
+                if not (isinstance(d, dict) and any(kw and kw in str(d.get("summary", "")) for kw in resolve_items))
+            ]
 
         existing_active = {
             (p.get("text"), p.get("kind"))

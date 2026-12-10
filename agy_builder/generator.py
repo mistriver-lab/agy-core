@@ -419,11 +419,15 @@ class AntigravityProjectGenerator:
         files.append(self._write_file(bat_path, get_batch_script_content()))
         return files
 
-    def _write_file(self, path: Path, content: str) -> str:
+    def write_file(self, path: Path, content: str) -> str:
+        """Public template plugin file-writing API."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content.strip() + "\n")
         return str(path)
+
+    def _write_file(self, path: Path, content: str) -> str:
+        return self.write_file(path, content)
 
     def _generate_rules(self) -> List[str]:
         files = []
