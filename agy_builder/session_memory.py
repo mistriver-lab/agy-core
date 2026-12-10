@@ -121,7 +121,18 @@ _TRIVIAL_COMBO_RE = re.compile(
     r"ok|okay|yes|go|ahead|continue|proceed|resume|do\s+it|lgtm|confirm|[\s,，、.!！?？;；])+$",
     re.IGNORECASE,
 )
-_TECH_ENTITY_RE = re.compile(r"[a-zA-Z0-9_./\\-]{3,}|P[0-2]|SPEC", re.IGNORECASE)
+_TECH_ENTITY_RE = re.compile(
+    r"(?:[a-zA-Z0-9_]+[/\\.][a-zA-Z0-9_./\\-]+|[a-zA-Z]+_[a-zA-Z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9]*|P[0-2]\b|SPEC-?\d+|[0-9a-f]{7,40})",
+    re.IGNORECASE,
+)
+_QUIZ_CHOICE_RE = re.compile(
+    r"^(?:我?选(?:择)?|答案(?:是)?|就选)?\s*(?:[A-Fa-f]|第?[一二三四五六1-6]个?)(?:选项)?$",
+    re.IGNORECASE,
+)
+_TRIVIAL_EN_SHORT_RE = re.compile(
+    r"^(?:done|ready|status|why|how|next|next\s+step|continue|ok|yes|no|option\s*[a-f1-6])[?.!\s]*$",
+    re.IGNORECASE,
+)
 _TRIVIAL_CHAT_PATTERNS = (
     "链接上了",
     "给我命令",
@@ -138,13 +149,28 @@ _TRIVIAL_CHAT_PATTERNS = (
     "怎么样",
     "什么情况",
     "继续执行",
+    "下一题",
 )
 DECISION_MAX_AGE_REVISIONS = 50
 MAX_ACTIVE_DECISIONS = 8
 
+MEMORY_MODE_TAIL_ONLY = "tail_only"
+MEMORY_MODE_STRUCTURED_HOT = "structured_hot"
+MEMORY_MODE_DEEP_COLD_RECALL = "deep_cold_recall"
+
+_COLD_RECALL_TRIGGER_RE = re.compile(
+    r"(?:之前|上次|以前|历史|伏笔|时间线|为什么当初|否决过|回滚|之前怎么修|回忆|前文|最早)",
+    re.IGNORECASE,
+)
+_QUIZ_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*[A-Da-d1-4][.、)\s]")
+_THOUGHT_TAG_RE = re.compile(r"<thought>.*?</thought>", re.DOTALL | re.IGNORECASE)
+_SYSTEM_TAG_RE = re.compile(r"<system[^>]*>.*?</system[^>]*>", re.DOTALL | re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+
 
 def _is_substantive_goal_prompt(prompt: str) -> bool:
-    """判断用户输入是否为实质性目标变更，过滤'继续/ok/好的'等短续聊指令。"""
+    """判断用户输入是否为实质性目标变更，过滤'继续/ok/好的/我选C'等短续聊与刷题选项指令。"""
     if not prompt or not isinstance(prompt, str):
         return False
     text = prompt.strip()
@@ -160,14 +186,84 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
     collapsed = re.sub(r"[\s,，、.!！?？;；]+", "", cleaned).lower()
     if norm in _TRIVIAL_CONTINUATION_EXACT or collapsed in _TRIVIAL_CONTINUATION_EXACT:
         return False
-    if _TRIVIAL_COMBO_RE.match(cleaned):
+    if _TRIVIAL_COMBO_RE.match(cleaned) or _QUIZ_CHOICE_RE.match(cleaned) or _TRIVIAL_EN_SHORT_RE.match(text):
         return False
     if len(cleaned) <= 20 and not _TECH_ENTITY_RE.search(cleaned):
         if any(pat in cleaned for pat in _TRIVIAL_CHAT_PATTERNS):
             return False
-        if text.endswith(("?", "？")) and len(cleaned) <= 12:
+        if text.endswith(("?", "？")):
             return False
     return True
+
+
+def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 180) -> str:
+    """安全提取末轮 PLANNER_RESPONSE 的轻量摘要（兼容选择题选项/待确认问句），用于纯对话接力。"""
+    if not raw_content or not isinstance(raw_content, str):
+        return ""
+    cleaned = _THOUGHT_TAG_RE.sub(" ", raw_content)
+    cleaned = _SYSTEM_TAG_RE.sub(" ", cleaned)
+    cleaned = _HTML_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _CODE_BLOCK_RE.sub(" [代码略] ", cleaned)
+    filtered_lines: List[str] = []
+    for ln in cleaned.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith(("🎯 [现场复原", "💡 【反重力", "💡 [选模提示]", "⚠️ 【AGY-OS", "🧯 【AGY-OS")):
+            continue
+        filtered_lines.append(s)
+    text = "\n".join(filtered_lines).strip()
+    if not text:
+        return ""
+
+    tail_window = text[-600:]
+    if _QUIZ_OPTION_LINE_RE.search(tail_window) or tail_window.rstrip().endswith(("?", "？")):
+        lines = [ln.strip() for ln in tail_window.splitlines() if ln.strip()]
+        picked: List[str] = []
+        total = 0
+        for ln in reversed(lines):
+            if total + len(ln) + 1 > max_chars and picked:
+                break
+            picked.append(ln)
+            total += len(ln) + 1
+        summary = " | ".join(reversed(picked))
+    else:
+        flat = re.sub(r"\s+", " ", text).strip()
+        if len(flat) <= max_chars:
+            summary = flat
+        else:
+            sents = [s.strip() for s in re.split(r"(?<=[。！？.!?])\s*", flat) if s.strip()]
+            if len(sents) >= 2:
+                head = sents[0][:70]
+                tail = sents[-1][:100]
+                summary = head if head == tail else f"{head} … {tail}"
+            else:
+                summary = flat[:max_chars]
+
+    summary = redact_secrets(re.sub(r"\s+", " ", summary).strip())
+    return summary[:max_chars]
+
+
+def resolve_memory_read_mode(
+    handover: Dict[str, Any],
+    user_input: str = "",
+    workspace_category: str = "",
+) -> str:
+    """按工作类型与交互特征判定三档记忆读取模式：tail_only / structured_hot / deep_cold_recall。"""
+    prompt = (user_input or "").strip()
+    if prompt and _COLD_RECALL_TRIGGER_RE.search(prompt):
+        return MEMORY_MODE_DEEP_COLD_RECALL
+    if workspace_category == "novel_creation" and any(k in prompt for k in ("设定", "章节", "人物", "大纲", "一致性")):
+        return MEMORY_MODE_DEEP_COLD_RECALL
+
+    anchors = handover.get("in_flight_anchors", {}) if isinstance(handover, dict) else {}
+    mod_files = anchors.get("modified_files") or []
+    next_src = anchors.get("next_step_source", "")
+    if not mod_files and next_src == "assistant_tail":
+        return MEMORY_MODE_TAIL_ONLY
+    if prompt and (not _is_substantive_goal_prompt(prompt)) and not mod_files:
+        return MEMORY_MODE_TAIL_ONLY
+    return MEMORY_MODE_STRUCTURED_HOT
 
 
 def _normalize_and_filter_file_path(raw: Any) -> str:
@@ -273,6 +369,8 @@ class SessionMemoryManager:
                 "modified_files": [],
                 "symbols": [],
                 "next_step": "",
+                "next_step_source": "",
+                "last_assistant_tail": "",
                 "artifacts": [],
             },
             "verified_facts": [],
@@ -304,6 +402,7 @@ class SessionMemoryManager:
         ho = self._empty_handover()
         latest = self.load_latest_handover().get("handover", {})
         if latest:
+            ho["evolution_goal"] = latest.get("evolution_goal", "")
             ho["decisions"] = list(latest.get("decisions", []))
             ho["constraints_and_pitfalls"] = [
                 dict(p) for p in latest.get("constraints_and_pitfalls", []) if p.get("status") == "active"
@@ -333,6 +432,9 @@ class SessionMemoryManager:
         """将磁盘最新交接中的决策、活跃踩坑约束与用户偏好无损并入当前会话记忆，防多窗口覆盖。"""
         if not isinstance(prev_ho, dict):
             return
+
+        if not _is_substantive_goal_prompt(ho.get("evolution_goal", "")) and _is_substantive_goal_prompt(prev_ho.get("evolution_goal", "")):
+            ho["evolution_goal"] = prev_ho["evolution_goal"]
 
         cur_decisions = ho.setdefault("decisions", [])
         seen_summaries = {d.get("summary") for d in cur_decisions if isinstance(d, dict) and d.get("summary")}
@@ -380,15 +482,20 @@ class SessionMemoryManager:
                 merged_prefs.append(pref)
         ho["user_preferences"] = merged_prefs
 
+    def _slot_lock(self, cid: str):
+        self._ensure_dirs()
+        lock_path = self.sessions_dir / f".slot_{cid[:8]}.lock"
+        return file_lock(lock_path, blocking=True, timeout=2.0, stale_seconds=15.0)
+
     def _save_slot_and_latest(self, cid: str, slot_data: Dict[str, Any]) -> None:
         self._ensure_dirs()
         slot_file = self.sessions_dir / f"{cid[:8]}.json"
-        _atomic_write_json(slot_file, slot_data)
 
         lock_path = self.memory_dir / ".latest_handover.lock"
         with file_lock(lock_path, blocking=True, timeout=2.0, stale_seconds=15.0) as acquired:
             if not acquired:
-                logger.debug("跳过 latest_handover 合并写入（跨进程锁忙）: %s", cid)
+                logger.debug("跳过 latest_handover 合并写入（跨进程锁忙，仅落盘本地 slot）: %s", cid)
+                _atomic_write_json(slot_file, slot_data)
             else:
                 prev_latest = self.load_latest_handover()
                 prev_rev = int(prev_latest.get("revision", 0) or 0)
@@ -397,23 +504,28 @@ class SessionMemoryManager:
                 next_revision = prev_rev + 1
                 slot_data["revision"] = next_revision
 
-                # 对 decisions 执行版本 TTL 淘汰与活跃上限裁剪，防止陈旧决策永久滞留
-                pruned_decisions: List[Dict[str, Any]] = []
+                # 对 decisions 执行版本 TTL 淘汰与活跃上限裁剪（pinned=True 豁免，按 rev 升序保新）
+                pinned_decisions: List[Dict[str, Any]] = []
+                regular_decisions: List[Dict[str, Any]] = []
                 for dec in slot_data["handover"].get("decisions", []) or []:
                     if not isinstance(dec, dict):
                         continue
                     dec_rev = dec.get("rev")
                     if dec_rev is None:
                         dec["rev"] = next_revision
-                        pruned_decisions.append(dec)
-                    else:
-                        try:
-                            age = next_revision - int(dec_rev)
-                        except (TypeError, ValueError):
-                            age = 0
-                        if age <= DECISION_MAX_AGE_REVISIONS:
-                            pruned_decisions.append(dec)
-                slot_data["handover"]["decisions"] = pruned_decisions[-MAX_ACTIVE_DECISIONS:]
+                    if dec.get("pinned") is True:
+                        pinned_decisions.append(dec)
+                        continue
+                    try:
+                        age = next_revision - int(dec.get("rev", next_revision))
+                    except (TypeError, ValueError):
+                        age = 0
+                    if age <= DECISION_MAX_AGE_REVISIONS:
+                        regular_decisions.append(dec)
+                regular_decisions.sort(key=lambda d: int(d.get("rev") or 0))
+                remain_cap = max(0, MAX_ACTIVE_DECISIONS - len(pinned_decisions))
+                kept_regular = regular_decisions[-remain_cap:] if remain_cap > 0 else []
+                slot_data["handover"]["decisions"] = pinned_decisions + kept_regular
 
                 _atomic_write_json(slot_file, slot_data)
                 latest_payload = {
@@ -494,6 +606,39 @@ class SessionMemoryManager:
     ) -> Dict[str, Any]:
         """写入/更新 6 槽位结构化交接记忆，执行密钥脱敏、真伪隔离与冷热双写。"""
         eff_cid = (cid or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "default-session").strip()
+        with self._slot_lock(eff_cid):
+            return self._sync_memory_locked(
+                eff_cid=eff_cid,
+                artifact_dir=artifact_dir,
+                goal=goal,
+                decisions=decisions,
+                constraints=constraints,
+                pitfalls=pitfalls,
+                modified_files=modified_files,
+                symbols=symbols,
+                next_step=next_step,
+                verified_facts=verified_facts,
+                unverified_notes=unverified_notes,
+                preferences=preferences,
+                resolve_items=resolve_items,
+            )
+
+    def _sync_memory_locked(
+        self,
+        eff_cid: str,
+        artifact_dir: Optional[Union[Path, str]] = None,
+        goal: Optional[str] = None,
+        decisions: Optional[List[Dict[str, Any]]] = None,
+        constraints: Optional[List[str]] = None,
+        pitfalls: Optional[List[str]] = None,
+        modified_files: Optional[List[str]] = None,
+        symbols: Optional[List[str]] = None,
+        next_step: Optional[str] = None,
+        verified_facts: Optional[List[Dict[str, Any]]] = None,
+        unverified_notes: Optional[List[str]] = None,
+        preferences: Optional[List[str]] = None,
+        resolve_items: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         slot = self._load_slot(eff_cid)
         ho = slot["handover"]
 
@@ -557,6 +702,7 @@ class SessionMemoryManager:
                     anchors["symbols"].append(rs)
         if next_step:
             anchors["next_step"] = redact_secrets(next_step)
+            anchors["next_step_source"] = "explicit"
 
         art_path = Path(artifact_dir) if artifact_dir else (self.brain_dir / eff_cid)
         self._collect_artifacts(art_path, anchors["artifacts"])
@@ -606,6 +752,15 @@ class SessionMemoryManager:
         if not t_path.is_file():
             return {"captured": False, "reason": "no_transcript"}
 
+        with self._slot_lock(eff_cid):
+            return self._capture_stop_delta_locked(eff_cid=eff_cid, t_path=t_path, artifact_dir=artifact_dir)
+
+    def _capture_stop_delta_locked(
+        self,
+        eff_cid: str,
+        t_path: Path,
+        artifact_dir: Optional[Union[Path, str]] = None,
+    ) -> Dict[str, Any]:
         slot_file = self.sessions_dir / f"{eff_cid[:8]}.json"
         existing_slot = None
         if slot_file.is_file():
@@ -631,6 +786,7 @@ class SessionMemoryManager:
         has_user_input = False
         new_prompts: List[str] = []
         new_files: List[str] = []
+        last_assistant_raw = ""
 
         for line in lines:
             if not line.strip():
@@ -646,6 +802,10 @@ class SessionMemoryManager:
                 prompt = redact_secrets(_extract_user_request(ev.get("content", "")))
                 if prompt:
                     new_prompts.append(prompt)
+            elif ev_type == "PLANNER_RESPONSE":
+                raw_resp = ev.get("content") or ev.get("text") or ev.get("response") or ""
+                if isinstance(raw_resp, str) and raw_resp.strip():
+                    last_assistant_raw = raw_resp
             for tc in ev.get("tool_calls", []) or []:
                 if not isinstance(tc, dict):
                     continue
@@ -664,6 +824,7 @@ class SessionMemoryManager:
 
         slot = existing_slot if isinstance(existing_slot, dict) else self._load_slot(eff_cid)
         ho = slot["handover"]
+        substantive_prompts: List[str] = []
         if new_prompts:
             ho["user_prompts_tail"].extend(new_prompts)
             ho["user_prompts_tail"] = ho["user_prompts_tail"][-8:]
@@ -686,6 +847,13 @@ class SessionMemoryManager:
             if nf and nf not in anchors["modified_files"]:
                 anchors["modified_files"].append(nf)
 
+        tail_summary = _extract_assistant_tail_summary(last_assistant_raw) if last_assistant_raw else ""
+        if tail_summary:
+            anchors["last_assistant_tail"] = tail_summary
+            if not new_files and (not anchors.get("next_step") or anchors.get("next_step_source") != "explicit"):
+                anchors["next_step"] = f"[上轮答复] {tail_summary}"
+                anchors["next_step_source"] = "assistant_tail"
+
         art_path = Path(artifact_dir) if artifact_dir else (self.brain_dir / eff_cid)
         self._collect_artifacts(art_path, anchors["artifacts"])
 
@@ -693,7 +861,12 @@ class SessionMemoryManager:
         slot["byte_offset"] = new_offset
         slot["updated_at"] = time.time()
         self._save_slot_and_latest(eff_cid, slot)
-        return {"captured": True, "byte_offset": new_offset, "cid": eff_cid}
+        return {
+            "captured": True,
+            "byte_offset": new_offset,
+            "cid": eff_cid,
+            "pure_chat_only": bool(not new_files and not substantive_prompts),
+        }
 
     def format_handover_summary(self, max_chars: int = 1200) -> str:
         """格式化 6 槽位结构化交接摘要，供跨模型接力与 preflight 使用。"""
@@ -741,13 +914,60 @@ class SessionMemoryManager:
         text = "\n".join(parts)
         return text[:max_chars]
 
+    def format_tail_only_summary(self, max_chars: int = 360) -> str:
+        """极简末轮接力摘要（用于纯问答/刷题场景，零多余热层与冷库 I/O）。"""
+        ho = self.load_latest_handover().get("handover", {})
+        parts: List[str] = []
+        anchors = ho.get("in_flight_anchors", {})
+        tail_next = anchors.get("last_assistant_tail") or anchors.get("next_step") or ""
+        if tail_next:
+            parts.append(f"💬 末轮接力: {tail_next}")
+        prompts_tail = ho.get("user_prompts_tail") or []
+        if prompts_tail:
+            parts.append(f"🗣️ 近期提问: {' | '.join(prompts_tail[-2:])}")
+        if ho.get("user_preferences"):
+            parts.append(f"💡 偏好: {'; '.join(ho['user_preferences'][-2:])}")
+        return "\n".join(parts)[:max_chars]
+
+    def recall_cold_memory_for_prompt(self, prompt: str, max_chars: int = 400) -> str:
+        """按用户输入抽取 1~3 个关键词从 SQLite 冷库召回历史命中摘要（受控预算 <=400 字）。"""
+        if not prompt or not prompt.strip():
+            return ""
+        raw_tokens = re.findall(r"[a-zA-Z0-9_.-]{3,}|[\u4e00-\u9fff]{2,6}", prompt)
+        stop_words = {"之前", "上次", "以前", "历史", "为什么", "当初", "这个", "那个", "怎么", "什么"}
+        keywords = [t for t in raw_tokens if t not in stop_words][:3]
+        if not keywords:
+            return ""
+        seen_goals: List[str] = []
+        lines: List[str] = []
+        for kw in keywords:
+            for hit in self.search_memory(kw, limit=2):
+                ho_hit = hit.get("handover") or {}
+                goal = str(ho_hit.get("evolution_goal") or "").strip()
+                cid_s = str(hit.get("cid") or "")[:8]
+                label = f"[{cid_s}] {goal}" if cid_s and goal else (goal or cid_s)
+                if label and label not in seen_goals:
+                    seen_goals.append(label)
+                    lines.append(f"- {label}")
+            if len(lines) >= 3:
+                break
+        if not lines:
+            return ""
+        return ("🧊 [冷库历史召回]\n" + "\n".join(lines))[:max_chars]
+
     def format_session_start_injection(
         self,
         current_cid: Optional[str] = None,
         max_chars: int = 1450,
+        mode: Optional[str] = None,
     ) -> str:
-        """为 SessionStart Hook 生成受控预算的高保真交接注入块与并行窗口提醒。"""
-        body = self.format_handover_summary(max_chars=max(200, max_chars - 160))
+        """为 SessionStart Hook 生成按工作类型分治的高保真交接注入块与并行窗口提醒。"""
+        ho = self.load_latest_handover().get("handover", {})
+        eff_mode = mode or resolve_memory_read_mode(ho)
+        if eff_mode == MEMORY_MODE_TAIL_ONLY:
+            body = self.format_tail_only_summary(max_chars=min(400, max_chars - 80))
+        else:
+            body = self.format_handover_summary(max_chars=max(200, max_chars - 160))
         extra_lines: List[str] = []
 
         if self.sessions_dir.is_dir():

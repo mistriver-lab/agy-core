@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import json
 import time
 import shutil
 import logging
@@ -89,7 +90,8 @@ class TemplateSyncEngine:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                check=False
+                check=False,
+                timeout=30,
             )
             return res.returncode, res.stdout.strip()
         except Exception as e:
@@ -191,9 +193,9 @@ class TemplateSyncEngine:
                 commit_ref = head_out.strip() or "HEAD"
             answers_content = (
                 f"# Changes here will be overwritten by Copier; do NOT edit manually\n"
-                f"_commit: {commit_ref}\n"
-                f"_src_path: {template_str}\n"
-                f"project_name: {p_name}\n"
+                f"_commit: {json.dumps(commit_ref, ensure_ascii=False)}\n"
+                f"_src_path: {json.dumps(template_str, ensure_ascii=False)}\n"
+                f"project_name: {json.dumps(p_name, ensure_ascii=False)}\n"
             )
             answers_path.write_text(answers_content, encoding="utf-8")
             self._run_git_cmd(p, ["add", ANSWERS_FILENAME])
@@ -209,7 +211,7 @@ class TemplateSyncEngine:
     def scan_conflicts(self, project_path: Path) -> List[str]:
         """扫描项目内部是否存在未解决的 Git 冲突标记 (<<<<<<<)"""
         conflicts = []
-        exclude_dirs = {".git", ".snapshots", ".pytest_cache", "__pycache__", "venv"}
+        exclude_dirs = {".git", ".snapshots", ".pytest_cache", "__pycache__", "venv", ".venv", "node_modules", "memory"}
         for root, dirs, files in os.walk(str(project_path)):
             dirs[:] = [d for d in dirs if d not in exclude_dirs]
             for file in files:

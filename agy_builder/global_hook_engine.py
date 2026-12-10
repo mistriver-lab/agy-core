@@ -1329,7 +1329,7 @@ def handle_model_switch_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any
 
 
 def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """SPEC-39 + SPEC-40 首步轻量协同 PreInvocation 处理器（先注入选模提醒，再按需提示拓扑；绝不硬停机）。"""
+    """SPEC-39 + SPEC-40 + 记忆三档路由 首步轻量协同 PreInvocation 处理器（绝不硬停机）。"""
     model_res = handle_model_switch_pre_invocation(payload)
     harness_res = handle_harness_pre_invocation(payload)
     steps: List[Dict[str, Any]] = []
@@ -1341,6 +1341,38 @@ def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
         h_steps = harness_res.get("injectSteps")
         if isinstance(h_steps, list):
             steps.extend(h_steps)
+
+    # 仅首轮调用按用户输入触发冷库召回或纯对话末轮接力
+    try:
+        inv_num = int(payload.get("invocationNum") or 0)
+    except (TypeError, ValueError):
+        inv_num = 0
+    last_input = str(payload.get("lastUserInput") or "").strip()
+    ws_paths = payload.get("workspacePaths") or ([payload["workspacePath"]] if payload.get("workspacePath") else [])
+    if inv_num == 1 and last_input and ws_paths:
+        try:
+            from .session_memory import (
+                MEMORY_MODE_DEEP_COLD_RECALL,
+                MEMORY_MODE_TAIL_ONLY,
+                SessionMemoryManager,
+                resolve_memory_read_mode,
+            )
+            ws_p = Path(ws_paths[0]).resolve()
+            if (ws_p / ".agents" / "memory").is_dir():
+                mgr = SessionMemoryManager(ws_p)
+                ho = mgr.load_latest_handover().get("handover", {})
+                mode = resolve_memory_read_mode(ho, user_input=last_input)
+                if mode == MEMORY_MODE_DEEP_COLD_RECALL:
+                    cold_msg = mgr.recall_cold_memory_for_prompt(last_input, max_chars=400)
+                    if cold_msg:
+                        steps.append({"systemMessage": {"systemMessage": cold_msg}})
+                elif mode == MEMORY_MODE_TAIL_ONLY:
+                    tail = (ho.get("in_flight_anchors") or {}).get("last_assistant_tail", "")
+                    if tail:
+                        steps.append({"systemMessage": {"systemMessage": f"💬 [上轮答复接力] {tail}"}})
+        except Exception as mem_err:
+            logger.debug("PreInvocation 记忆路由异常: %s", mem_err)
+
     return {"injectSteps": steps} if steps else {}
 
 
@@ -1705,14 +1737,18 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
         mem_dir = target_ws / ".agents" / "memory"
         if (mem_dir / "latest_handover.json").is_file() or (mem_dir / "sessions").is_dir():
             try:
-                from .session_memory import SessionMemoryManager
+                from .session_memory import SessionMemoryManager, resolve_memory_read_mode
                 cur_cid = payload.get("conversationId") or payload.get("conversation_id")
                 reserved_len = len(briefing) + (len(alert_block) + 1 if alert_block else 0)
                 mem_budget = max(0, 980 - reserved_len)
                 if mem_budget >= 120:
-                    mem_block = SessionMemoryManager(target_ws).format_session_start_injection(
+                    mgr = SessionMemoryManager(target_ws)
+                    ho = mgr.load_latest_handover().get("handover", {})
+                    mem_mode = resolve_memory_read_mode(ho)
+                    mem_block = mgr.format_session_start_injection(
                         current_cid=cur_cid,
                         max_chars=min(600, mem_budget),
+                        mode=mem_mode,
                     )
             except Exception as mem_err:
                 logger.debug("加载跨会话同步记忆异常 [%s]: %s", target_ws, mem_err)
@@ -1871,6 +1907,7 @@ def handle_stop_memory_sync(
     if target_ws is None:
         return {"decision": "allow"}
 
+    delta_res: Dict[str, Any] = {}
     try:
         from .session_memory import SessionMemoryManager
         cid = payload.get("conversationId") or payload.get("conversation_id")
@@ -1881,7 +1918,7 @@ def handle_stop_memory_sync(
             brain_dir=brain_dir,
             checkpoints_dir=checkpoints_dir,
         )
-        mgr.capture_stop_delta(
+        delta_res = mgr.capture_stop_delta(
             cid=cid,
             transcript_path=transcript_path,
             artifact_dir=artifact_dir,
@@ -1889,7 +1926,8 @@ def handle_stop_memory_sync(
     except Exception as err:
         logger.debug("Stop Hook 增量同步记忆异常 [%s]: %s", target_ws, err)
 
-    _sync_state_md_from_handover(target_ws)
+    if not (isinstance(delta_res, dict) and delta_res.get("pure_chat_only")):
+        _sync_state_md_from_handover(target_ws)
 
     # SPEC-38 / BloatGuard 软提醒：超过 40 行预算时仅记录日志，不在 Stop Hook 中静默改写 STATE.md 以防制造意外 Git 脏状态
     try:

@@ -323,47 +323,50 @@ class IncrementalCheckpointer:
         if not query or not self.db_path.exists():
             return []
         q_lower = query.lower()
+        escaped_q = q_lower.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pat = f"%{escaped_q}%"
         hits: List[Dict[str, Any]] = []
         try:
             with closing(self._open_conn()) as conn, conn:
                 cursor = conn.cursor()
                 if thread_prefix:
+                    esc_prefix = thread_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                     cursor.execute(
                         """
                         SELECT thread_id, checkpoint_id, step, timestamp, created_at, state_json, metadata_json
                         FROM checkpoints
-                        WHERE thread_id LIKE ?
+                        WHERE thread_id LIKE ? ESCAPE '\\'
+                          AND (LOWER(state_json) LIKE ? ESCAPE '\\' OR LOWER(metadata_json) LIKE ? ESCAPE '\\')
                         ORDER BY timestamp DESC, step DESC
-                        LIMIT 200;
+                        LIMIT ?;
                         """,
-                        (f"{thread_prefix}%",),
+                        (f"{esc_prefix}%", like_pat, like_pat, max(1, int(limit))),
                     )
                 else:
                     cursor.execute(
                         """
                         SELECT thread_id, checkpoint_id, step, timestamp, created_at, state_json, metadata_json
                         FROM checkpoints
+                        WHERE (LOWER(state_json) LIKE ? ESCAPE '\\' OR LOWER(metadata_json) LIKE ? ESCAPE '\\')
                         ORDER BY timestamp DESC, step DESC
-                        LIMIT 200;
-                        """
+                        LIMIT ?;
+                        """,
+                        (like_pat, like_pat, max(1, int(limit))),
                     )
                 for row in cursor.fetchall():
                     state_str = row[5] or ""
                     meta_str = row[6] or ""
-                    if q_lower in state_str.lower() or q_lower in meta_str.lower():
-                        hits.append(
-                            {
-                                "thread_id": row[0],
-                                "checkpoint_id": row[1],
-                                "step": row[2],
-                                "timestamp": row[3],
-                                "created_at": row[4],
-                                "state": json.loads(state_str),
-                                "metadata": json.loads(meta_str),
-                            }
-                        )
-                        if len(hits) >= limit:
-                            break
+                    hits.append(
+                        {
+                            "thread_id": row[0],
+                            "checkpoint_id": row[1],
+                            "step": row[2],
+                            "timestamp": row[3],
+                            "created_at": row[4],
+                            "state": json.loads(state_str),
+                            "metadata": json.loads(meta_str),
+                        }
+                    )
             return hits
         except sqlite3.Error as e:
             logger.debug("检索检查点失败 [%s]: %s", query, e)

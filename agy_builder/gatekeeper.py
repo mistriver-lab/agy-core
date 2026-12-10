@@ -204,21 +204,7 @@ class AGYGatekeeper:
         if not state_file.exists():
             raise FileNotFoundError(f"未找到 STATE.md 文件: {state_file}")
 
-        with open(state_file, "r", encoding="utf-8", newline="") as f:
-            raw_content = f.read()
-
-        lines = raw_content.splitlines(keepends=True)
-        header_idx = -1
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            if stripped == "## 🎯 当前核心推进焦点 (Active Focus)" or (
-                stripped.startswith("## ") and "当前核心推进焦点" in stripped and "Active Focus" in stripped
-            ):
-                header_idx = i
-                break
-
-        if header_idx == -1:
-            raise ValueError(f"未在 {state_file.name} 中找到 '## 🎯 当前核心推进焦点 (Active Focus)' 标题段落")
+        from .file_lock import file_lock
 
         clean_focus = focus.strip()
         if clean_focus.startswith("`") and clean_focus.endswith("`") and len(clean_focus) >= 2:
@@ -226,31 +212,47 @@ class AGYGatekeeper:
         else:
             formatted_focus = f"`{clean_focus}`"
 
-        target_line_idx = -1
-        for i in range(header_idx + 1, len(lines)):
-            line = lines[i]
-            stripped = line.strip()
-            # 若遇到下一个二级标题，说明已脱离焦点段
-            if stripped.startswith("## ") and not stripped.startswith("### "):
-                break
-            if stripped.startswith("`") and stripped.endswith("`") and len(stripped) >= 2:
-                target_line_idx = i
-                break
+        lock_path = state_file.with_name(".state_compact.lock")
+        with file_lock(lock_path, blocking=True, timeout=3.0, stale_seconds=15.0):
+            raw_content = state_file.read_bytes().decode("utf-8", errors="replace")
+            lines = raw_content.splitlines(keepends=True)
+            header_idx = -1
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                if stripped == "## 🎯 当前核心推进焦点 (Active Focus)" or (
+                    stripped.startswith("## ") and "当前核心推进焦点" in stripped and "Active Focus" in stripped
+                ):
+                    header_idx = i
+                    break
 
-        if target_line_idx == -1:
-            raise ValueError(f"未在 {state_file.name} 的 '## 🎯 当前核心推进焦点 (Active Focus)' 下找到反引号包裹的焦点行")
+            if header_idx == -1:
+                raise ValueError(f"未在 {state_file.name} 中找到 '## 🎯 当前核心推进焦点 (Active Focus)' 标题段落")
 
-        if dry_run:
-            return state_file
+            target_line_idx = -1
+            for i in range(header_idx + 1, len(lines)):
+                line = lines[i]
+                stripped = line.strip()
+                if stripped.startswith("## ") and not stripped.startswith("### "):
+                    break
+                if stripped.startswith("`") and stripped.endswith("`") and len(stripped) >= 2:
+                    target_line_idx = i
+                    break
 
-        old_line = lines[target_line_idx]
-        ending = "\r\n" if old_line.endswith("\r\n") else ("\n" if old_line.endswith("\n") else "")
-        indent = old_line[: len(old_line) - len(old_line.lstrip())]
-        lines[target_line_idx] = indent + formatted_focus + ending
+            if target_line_idx == -1:
+                raise ValueError(f"未在 {state_file.name} 的 '## 🎯 当前核心推进焦点 (Active Focus)' 下找到反引号包裹的焦点行")
 
-        new_content = "".join(lines)
-        with open(state_file, "w", encoding="utf-8", newline="") as f:
-            f.write(new_content)
+            if dry_run:
+                return state_file
+
+            old_line = lines[target_line_idx]
+            ending = "\r\n" if old_line.endswith("\r\n") else ("\n" if old_line.endswith("\n") else "")
+            indent = old_line[: len(old_line) - len(old_line.lstrip())]
+            lines[target_line_idx] = indent + formatted_focus + ending
+
+            new_bytes = "".join(lines).encode("utf-8")
+            tmp_path = state_file.with_name(f".{state_file.name}.{os.getpid()}.tmp")
+            tmp_path.write_bytes(new_bytes)
+            os.replace(tmp_path, state_file)
         return state_file
 
     def _get_active_focus_first_line(self, target_path: Path) -> str:
@@ -752,12 +754,14 @@ class AGYGatekeeper:
         triage_context = f"{project_name} {state_focus} {latest_query}".strip()
         truth_governance = LeanProjectTriager().triage(triage_context).to_dict()
 
+        from .global_hook_engine import RED_STEP_THRESHOLD, YELLOW_STEP_THRESHOLD
+
         suggested_action = "ready_to_act"
         if intent_triage.get("is_blocked"):
             suggested_action = "mode_c_tracer_bullet_only"
-        elif session_info["step_count"] >= 80:
+        elif session_info["step_count"] >= RED_STEP_THRESHOLD:
             suggested_action = "force_circuit_break"
-        elif session_info["step_count"] >= 60:
+        elif session_info["step_count"] >= YELLOW_STEP_THRESHOLD:
             suggested_action = "advise_compact_state"
 
         # 6. 宿主客户端与 Sidecar SDK 探查 (SPEC-36)

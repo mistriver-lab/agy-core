@@ -1421,6 +1421,8 @@ venv/
 # Antigravity & Gemini local state
 .gemini/antigravity/
 .gemini/logs/
+.agents/memory/
+.snapshots/
 *.log
 
 # Node
@@ -1473,6 +1475,7 @@ testpaths = tests
                 for pt in ref.get("adoptable_aspects", ["参考其系统架构与模块划分"]):
                     gh_content += f"  - {pt}\n"
                 gh_content += "\n"
+            files.append(self.write_file(self.root_path / "docs" / "github_references.md", gh_content))
         # GitHub 开源精华知识库沉淀
         from .github_knowledge_base import GitHubKnowledgeBase
         kb = GitHubKnowledgeBase()
