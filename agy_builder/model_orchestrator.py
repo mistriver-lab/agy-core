@@ -76,7 +76,7 @@ class ModelType:
     G4_ORCHESTRATOR = _CATALOG_MODELS.get("G4_ORCHESTRATOR", "Orchestrator (Neon / Carbon)")
     NANO_BANANA_DUAL = _CATALOG_MODELS.get(
         "NANO_BANANA_DUAL",
-        "Antigravity 内置 image-generator (Nano Banana 内核) | 随手P图可选 Gemini App 2.1+Pro",
+        "Antigravity 内置 image-generator (Nano Banana 内核) | 随手P图可选 Gemini App Nano Banana 3",
     )
 
 
@@ -208,7 +208,7 @@ class ModelOrchestrator:
             "recommended_model": ModelType.NANO_BANANA_DUAL,
             "backup_models": [
                 "Antigravity 内置 image-generator 子代理 (主对话 Hydrogen + Low/Medium)",
-                "Gemini App (Nano Banana 2.1)",
+                "Gemini App (Nano Banana 3)",
                 "Gemini App (Redo with Nano Banana Pro)",
             ],
             "thinking_level": "low",
@@ -222,11 +222,11 @@ class ModelOrchestrator:
             "anti_overkill_tip": (
                 "工程内生图/配图/UI原型/架构图/批量修图直接留在 Antigravity：主对话用 Hydrogen (Low/Medium) "
                 "写提示词并派发内置 image-generator 子代理（Nano Banana 内核，自动落盘到本地），禁开 Orchestrator/Neon；"
-                "仅脱离工作区随手 P 生活照时再选 Gemini App 用 Nano Banana 2.1。"
+                "仅脱离工作区随手 P 生活照时再选 Gemini App 用 Nano Banana 3。"
             ),
             "safety_net": (
                 "Antigravity 内置 image-generator 支持参考图编辑与画布批注迭代；若在 Gemini App 随手 P 图，"
-                "先用 Nano Banana 2.1 零负担试构图，文字/人脸细节不满意再点 \"Redo with Pro\" 调 Nano Banana Pro 4K 精修。"
+                "先用 Nano Banana 3 零负担试构图（支持拆层/透明PNG），文字/人脸细节不满意再点 \"Redo with Pro\" 调 4K/8K 精修。"
             ),
         },
     }
@@ -258,7 +258,7 @@ class ModelOrchestrator:
             "role": "百页标书交叉反证体检与多模块双阶段重装编排 (L4；Pro/Ultra 可自由组合规划与执行脑)",
         },
         "Nano Banana": {
-            "ui_names": ["Antigravity 内置 image-generator (Nano Banana 内核)", "Gemini App (Nano Banana 2.1 / Redo with Pro)"],
+            "ui_names": ["Antigravity 内置 image-generator (Nano Banana 内核)", "Gemini App (Nano Banana 3 / Redo with Pro)"],
             "role": "工程内生图/配图/架构图及日常 P 图修图专项档 (IMG)",
         },
     }
@@ -584,11 +584,11 @@ class ModelOrchestrator:
             daily_scene = "工程内生图/配图/架构图/UI原型 & 日常 P 图修图"
             client_quick_pick = (
                 "Antigravity 内置 image-generator 子代理 (Nano Banana 内核，主对话 Hydrogen + Low/Med)；"
-                "随手 P 图可选 Gemini App -> Nano Banana 2.1 + Redo with Pro"
+                "随手 P 图可选 Gemini App -> Nano Banana 3 + Redo with Pro"
             )
             rationale = (
                 "工程内直接调 Antigravity 内置 image-generator（Nano Banana 内核，多图融合/海报构思主对话用 Medium，"
-                "常规生图/修图用 Low）；脱离工作区随手 P 图可选 Gemini App 2.1 探路并按需 Redo with Pro。"
+                "常规生图/修图用 Low）；脱离工作区随手 P 图可选 Gemini App Nano Banana 3 探路并按需 Redo with Pro。"
             )
 
         profile = cls.THINKING_LEVEL_PROFILES[level_key]
@@ -1201,10 +1201,10 @@ class ModelOrchestrator:
             {
                 "scene": "生图 / 配图 / 架构图 / UI原型 / 日常 P 图修图",
                 "tier": "IMG",
-                "recommended_model": "Antigravity image-generator (Nano Banana) / 随手P图 Gemini App 2.1+Pro",
+                "recommended_model": "Antigravity image-generator (Nano Banana) / 随手P图 Gemini App Nano Banana 3",
                 "thinking_level": "Low（主对话写词；复杂海报/信息图构思用 Medium）",
                 "orchestrator": "禁开",
-                "when_to_switch": "工程内直接调内置 image-generator 落盘并支持画布批注迭代；随手 P 生活照可选 Gemini App 2.1 试构图，不满意点 Redo with Pro",
+                "when_to_switch": "工程内直接调内置 image-generator 落盘并支持画布批注迭代；随手 P 生活照可选 Gemini App Nano Banana 3 试构图，不满意点 Redo with Pro",
             },
         ]
 
@@ -1221,7 +1221,7 @@ class ModelOrchestrator:
             "   2) 日常填表/检讨/单文件脚本（主力默认）-> Hydrogen + Medium（复杂脚本备选 Neon + Medium，禁开 Orchestrator）；",
             "   3) 纪要重铸/PPT/复杂公文 -> Neon + High；",
             "   4) 陷阱法条题/并发死锁硬骨头 -> Neon 点射 Extra（安全审计/底层架构/连撞2轮未解点射 Carbon + Medium，无 Extra 档慎开 High），结论出来下一轮立刻降回 Medium/Low；",
-            "   5) 百页标书体检/多模块重构 -> Orchestrator (Neon/Carbon) + High；生图/P 图 -> 优先 Antigravity 内置 image-generator (Nano Banana)，随手 P 图可选 Gemini App (Nano Banana 2.1 + Redo with Pro)。",
+            "   5) 百页标书体检/多模块重构 -> Orchestrator (Neon/Carbon) + High；生图/P 图 -> 优先 Antigravity 内置 image-generator (Nano Banana)，随手 P 图可选 Gemini App (Nano Banana 3 + Redo with Pro)。",
             "------------------------------------------------------------------------",
         ]
         for idx, row in enumerate(rows, 1):

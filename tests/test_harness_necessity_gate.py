@@ -289,7 +289,34 @@ def test_positive_web_offload_routing(prompt: str):
     assert any(k in sys_msg for k in ("自主判断", "不强制"))
 
 
-@pytest.mark.parametrize("prompt", ["接外脑球", "收外脑方案"])
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "帮我通读一下整个项目，看看架构哪里别扭，先别动代码",
+        "这几个模块之间来回调用我理不清了，帮我顺一遍链路找找根因",
+        "帮我把前面写的大纲和设定集都核对一遍，看看有没有前后矛盾吃书的地方",
+        "先别急着写代码，帮我把这两套方案的利弊和改动面盘清楚",
+        "这堆日志太长了，帮我过一遍拎出重点和问题清单",
+    ],
+)
+def test_positive_web_offload_colloquial_routing(prompt: str):
+    decision = HarnessNecessityGate().evaluate(prompt)
+    assert decision.action == "web_offload", f"口语化外脑分流漏判: {prompt!r} -> {decision.to_dict()}"
+    assert decision.recommended_tool == "agy-web-mcp"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "接外脑球",
+        "收外脑方案",
+        "按外脑刚给的补丁落地",
+        "把这几个文件里的拼写错误修一下",
+        "查一下这几个文件里 config 在哪定义",
+        "聊聊整个项目架构应该怎么演进",
+        "帮我看看这个报错怎么修",
+    ],
+)
 def test_web_offload_negative_receive_and_micro(prompt: str):
     decision = HarnessNecessityGate().evaluate(prompt)
-    assert decision.action == "none"
+    assert decision.action == "none", f"外脑分流误触发: {prompt!r} -> {decision.to_dict()}"

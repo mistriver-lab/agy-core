@@ -133,7 +133,7 @@ def test_advise_task_tier_l1_l3_l4_and_img():
     assert l4_audit["allow_orchestrator"] is True
     assert "503" in l4_audit["anti_overkill_tip"]
 
-    # IMG: P图修图走 Nano Banana 2.1 + Pro 双轨
+    # IMG: P图修图走 Nano Banana 3 + Pro 双轨
     img_res = orchestrator.advise_task_tier("帮我把这张照片p图抠图换背景并局部重绘")
     assert img_res["tier"] == "IMG"
     assert img_res["recommended_model"] == ModelType.NANO_BANANA_DUAL
@@ -245,11 +245,11 @@ def test_thinking_level_four_tiers_and_daily_scenarios():
     assert r_l4["thinking_level"] == "high"
     assert r_l4["allow_orchestrator"] is True
 
-    # 7. IMG 日常修图 -> IMG + Low + Nano Banana 2.1
+    # 7. IMG 日常修图 -> IMG + Low + Nano Banana 3
     r_img = orchestrator.advise_task_tier("把这张合影调亮一点，把后面路边杂乱的电线杆去掉，再换个蓝天")
     assert r_img["tier"] == "IMG"
     assert r_img["thinking_level"] == "low"
-    assert "Nano Banana 2.1" in r_img["client_quick_pick"]
+    assert "Nano Banana 3" in r_img["client_quick_pick"]
 
     # 8. format_report 保留既有标题并增补思考等级相关字段
     report = orchestrator.format_report(orchestrator.classify_intent("这道多条件推理陷阱判断题需要法条抠字眼"))
@@ -262,7 +262,7 @@ def test_thinking_level_four_tiers_and_daily_scenarios():
     matrix = ModelOrchestrator.get_daily_thinking_matrix()
     assert len(matrix) >= 6
     guide = ModelOrchestrator.format_daily_thinking_guide()
-    for token in ("Low", "Medium", "High", "Extra", "Nano Banana 2.1"):
+    for token in ("Low", "Medium", "High", "Extra", "Nano Banana 3"):
         assert token in guide
 
 
@@ -303,7 +303,7 @@ def test_gatekeeper_advise_cli_files_pages_brief_and_guide():
 
 
 def test_img_tier_prioritizes_antigravity_builtin_image_generator():
-    """验证 IMG 档位优先路由至 Antigravity 内置 image-generator (Nano Banana 内核)，保留 Gemini App 2.1/Pro 兼容"""
+    """验证 IMG 档位优先路由至 Antigravity 内置 image-generator (Nano Banana 内核)，保留 Gemini App Nano Banana 3/Pro 兼容"""
     orchestrator = ModelOrchestrator()
 
     for p in (
@@ -319,7 +319,7 @@ def test_img_tier_prioritizes_antigravity_builtin_image_generator():
         assert "image-generator" in res["client_quick_pick"]
         assert "image-generator" in res["anti_overkill_tip"]
         assert "Redo with Pro" in res["safety_net"]
-        assert "Nano Banana 2.1" in res["client_quick_pick"]
+        assert "Nano Banana 3" in res["client_quick_pick"]
 
     poster_res = orchestrator.advise_task_tier("帮我生成一张多图融合的宣传海报信息图")
     assert poster_res["tier"] == "IMG"
@@ -329,7 +329,7 @@ def test_img_tier_prioritizes_antigravity_builtin_image_generator():
     guide = ModelOrchestrator.format_daily_thinking_guide()
     assert "image-generator" in guide
     assert "Nano Banana" in guide
-    assert "Nano Banana 2.1" in guide
+    assert "Nano Banana 3" in guide
 
 
 def test_advise_for_app_shared_substrate_facade():

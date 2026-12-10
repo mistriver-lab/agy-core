@@ -80,7 +80,7 @@ _DESIGN_SPEC_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WEB_OFFLOAD_EXCLUDE_RE = re.compile(r"(?:接外脑球|收外脑方案)", re.IGNORECASE)
+_WEB_OFFLOAD_EXCLUDE_RE = re.compile(r"(?:接外脑球|收外脑方案|按外脑|落地外脑)", re.IGNORECASE)
 
 _WEB_OFFLOAD_RE = re.compile(
     r"(?:"
@@ -92,6 +92,51 @@ _WEB_OFFLOAD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_WEB_OFFLOAD_SCOPE_RE = re.compile(
+    r"(?:"
+    r"整个(?:项目|工程|仓库|代码库|系统|链路)"
+    r"|全(?:仓|库|项目|工程|流程|链路)"
+    r"|(?:这|那)?(?:几个|多个|一堆|一大堆|好多|几份|所有|全部).*(?:文件|模块|脚本|文档|日志|章节|设定|大纲|方案)"
+    r"|前(?:面|边)?[\u4e00-\u9fa5]{0,4}(?:章|回|大纲|设定)"
+    r"|跨(?:模块|工程|仓库|文件|层)"
+    r"|(?:太长|很长|好长|几万字|上万字|大部头)"
+    r")",
+    re.IGNORECASE,
+)
+
+_WEB_OFFLOAD_INTENT_RE = re.compile(
+    r"(?:"
+    r"(?:通读|通盘|从头到尾|从头|全面|系统性?|完整|彻底).*(?:看|过一遍|梳理|理一遍|理清|查|盘点|分析|排查|核对|评估)"
+    r"|理不清|绕晕|盘一盘|盘清楚|顺一遍|摸一遍|过一遍|捋一遍|捋清楚|吃书|前后矛盾|逻辑漏洞"
+    r"|哪(?:里|儿)?(?:别扭|不合理|耦合|冗余|有问题)|优缺点|利弊|改动面|影响面"
+    r"|(?:给|出)个?(?:完整)?(?:改造|重构|优化|架构)?方案|头脑风暴|脑暴|多给几个思路|拓宽思路"
+    r"|拎出(?:重点|问题|清单)|会诊|找找根因|查清根因"
+    r")",
+    re.IGNORECASE,
+)
+
+_WEB_OFFLOAD_NO_WRITE_RE = re.compile(
+    r"(?:先别|先不要|暂不|不要|别急着)(?:改|动|急着写|急着改|写)代码",
+    re.IGNORECASE,
+)
+
+_WEB_OFFLOAD_ANALYSIS_CORE_RE = re.compile(
+    r"(?:分析|排查|诊断|梳理|盘点|盘清楚|评估|会诊|隐患|漏洞|耦合|利弊|优缺点|改动面|影响面|方案|哪里.*(?:问题|别扭|不合理)|体检)",
+    re.IGNORECASE,
+)
+
+
+def _matches_web_offload(text: str) -> bool:
+    """判别是否命中 Z 轴外脑分流（高置信显式词 / 禁写深度分析 / 广度x深度口语化双槽位）。"""
+    if not text or _WEB_OFFLOAD_EXCLUDE_RE.search(text):
+        return False
+    if _WEB_OFFLOAD_RE.search(text):
+        return True
+    if _WEB_OFFLOAD_NO_WRITE_RE.search(text) and _WEB_OFFLOAD_ANALYSIS_CORE_RE.search(text):
+        return True
+    if _WEB_OFFLOAD_SCOPE_RE.search(text) and _WEB_OFFLOAD_INTENT_RE.search(text):
+        return True
+    return False
 
 @dataclass
 class HarnessDecision:
@@ -140,9 +185,10 @@ class HarnessNecessityGate:
         if is_conceptual_question:
             return HarnessDecision(reason="conceptual_question_fast_exit")
 
-        has_high_order_signal = any(
+        is_web_offload_candidate = _matches_web_offload(text)
+        has_high_order_signal = is_web_offload_candidate or any(
             rx.search(text)
-            for rx in (_BATCH_TARGET_RE, _SWARM_RE, _TEAMWORK_RE, _BOOST_RE, _GOAL_RE, _GRILL_RE, _DESIGN_SPEC_RE, _WEB_OFFLOAD_RE)
+            for rx in (_BATCH_TARGET_RE, _SWARM_RE, _TEAMWORK_RE, _BOOST_RE, _GOAL_RE, _GRILL_RE, _DESIGN_SPEC_RE)
         )
         if _MICRO_EDIT_RE.search(text) and not has_high_order_signal:
             return HarnessDecision(reason="micro_or_single_file_edit")
@@ -166,10 +212,9 @@ class HarnessNecessityGate:
             _READONLY_LOOKUP_RE.search(text)
             and not _WRITE_ACTION_RE.search(text)
             and not _AUDIT_PIPELINE_RE.search(text)
-            and not _WEB_OFFLOAD_RE.search(text)
+            and not is_web_offload_candidate
         ):
             return HarnessDecision(reason="readonly_lookup_no_orchestration")
-
         # Stage 2: Structural Necessity Threshold
         if _BOOST_RE.search(text):
             return HarnessDecision(
@@ -272,7 +317,7 @@ class HarnessNecessityGate:
                 ),
             )
 
-        if _WEB_OFFLOAD_RE.search(text) and not _WEB_OFFLOAD_EXCLUDE_RE.search(text):
+        if is_web_offload_candidate:
             return HarnessDecision(
                 action="web_offload",
                 confidence=0.89,
@@ -281,11 +326,10 @@ class HarnessNecessityGate:
                 recommended_skill="agy-os",
                 advisory_text=_build_advisory(
                     "检测到高读低写/超长上下文/重脑暴任务",
-                    "可优先外包给走独立 PRO/AI Studio 额度的 Gemini 网页外脑(agy-web-mcp)只读分析并传回方案，本窗口仅“接外脑球”落盘验绿",
+                    "可优先外包给走独立 PRO/AI Studio 额度的 Gemini 网页外脑(agy-web-mcp)只读分析并出补丁/方案，本窗口仅“接外脑球”轻量审查落盘验绿",
                 ),
-                user_markdown="🌐 **可选外脑分流**：此类高读/长上下文/重脑暴活可先交 Gemini 网页外脑（`agy-web-mcp`）省本地额度，分析完回本窗口说 **“接外脑球”** 落盘验收。",
+                user_markdown="🌐 **可选外脑分流**：此类高读/长上下文/重脑暴活可先交 Gemini 网页外脑（`agy-web-mcp`）省本地额度，分析完回本窗口说 **“接外脑球”** 轻量审查落盘验收。",
             )
-
         return HarnessDecision(reason="default_single_track")
 
 

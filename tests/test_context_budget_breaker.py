@@ -755,6 +755,83 @@ class TestContextBudgetBreaker(unittest.TestCase):
         self.assertLess(median_ms, 60.0, f"5MB 增量热路径中位数耗时过高: {median_ms:.2f}ms ({elapsed_ms})")
         self.assertLess(avg_ms, 100.0, f"5MB 增量热路径均耗时过高: {avg_ms:.2f}ms ({elapsed_ms})")
 
+    def test_18_mid_session_readonly_expansion_web_offload_warn(self):
+        """SPEC-39: 中途多轮膨胀成跨文件大排查时经 PostInvocation 注入 1 次外脑分流提醒，零缓存污染且绝不硬拦"""
+        from agy_builder.global_hook_engine import handle_post_invocation, handle_pre_tool_use
 
-if __name__ == "__main__":
-    unittest.main()
+        state_dir = Path(self.tmp_dir.name) / "budget_state_mid_offload"
+        payload = {"conversationId": self.conv_id, "transcriptPath": str(self.transcript_file)}
+
+        def _ro(path_val: str):
+            return json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-medium",
+                "tool_calls": [{"name": "read_file", "args": {"Path": path_val, "StartLine": 1, "EndLine": 80}}],
+                "content": "",
+            })
+
+        def _wr(path_val: str):
+            return json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-medium",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": path_val}}],
+                "content": "",
+            })
+
+        # 1. 首轮少量只读 -> 静默不触发
+        lines = [
+            json.dumps({"type": "USER_INPUT", "content": "帮我看下 login.py 报错"}),
+            _ro("C:/repo/login.py"),
+            _ro("C:/repo/auth.py"),
+        ]
+        self.transcript_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertEqual(handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)["injectSteps"], [])
+
+        # 2. 第 2 轮膨胀成跨 5 个文件累计 >=12 次只读且 0 写入 -> 注入 1 次中途外脑分流提醒并同周期去重
+        with open(self.transcript_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "顺便把关联的几个模块都查一遍"}) + "\n")
+            for idx in range(10):
+                f.write(_ro(f"C:/repo/mod_{idx % 5}.py") + "\n")
+
+        res1 = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+        self.assertEqual(len(res1["injectSteps"]), 1)
+        msg1 = res1["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("中途外脑分流提醒", msg1)
+        self.assertIn("接外脑球", msg1)
+        self.assertEqual(handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)["injectSteps"], [])
+
+        # 绝不触发 PreToolUse deny
+        pre_res = handle_pre_tool_use(
+            {
+                "conversationId": self.conv_id,
+                "transcriptPath": str(self.transcript_file),
+                "toolName": "read_file",
+                "toolArgs": {"Path": "C:/repo/mod_0.py", "StartLine": 1, "EndLine": 50},
+            },
+            brain_dir=self.brain_dir,
+        )
+        self.assertEqual(pre_res["decision"], "allow")
+
+        # 3. CHECKPOINT 后若处于正常高频写代码（writes=2），即使只读 >=12 次也不误报
+        with open(self.transcript_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "CHECKPOINT", "content": "compacted"}) + "\n")
+            f.write(json.dumps({"type": "USER_INPUT", "content": "u1"}) + "\n")
+            f.write(_wr("C:/repo/a.py") + "\n")
+            f.write(_wr("C:/repo/b.py") + "\n")
+            f.write(json.dumps({"type": "USER_INPUT", "content": "u2"}) + "\n")
+            for idx in range(12):
+                f.write(_ro(f"C:/repo/w_{idx % 6}.py") + "\n")
+        self.assertEqual(handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)["injectSteps"], [])
+
+        # 4. CHECKPOINT 后单轮零写入连续深挖 >=15 次只读跨 >=6 文件 -> 触发兜底外脑分流提醒
+        with open(self.transcript_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "CHECKPOINT", "content": "compacted2"}) + "\n")
+            f.write(json.dumps({"type": "USER_INPUT", "content": "单轮深挖"}) + "\n")
+            for idx in range(15):
+                f.write(_ro(f"C:/repo/deep_{idx % 6}.py") + "\n")
+        res_deep = handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=state_dir)
+        self.assertEqual(len(res_deep["injectSteps"]), 1)
+        self.assertIn("中途外脑分流提醒", res_deep["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+
+if __name__ == "__main__":    unittest.main()

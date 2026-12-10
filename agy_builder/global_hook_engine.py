@@ -32,7 +32,12 @@ CACHE_DROP_WARN_COUNT = 2
 MODEL_SWITCH_WARN_THRESHOLD = 3
 MODEL_SWITCH_MIN_CONTEXT_K = 40.0
 MODEL_SWITCH_MIN_STEPS = 30
-
+MID_SESSION_OFFLOAD_MIN_READONLY = 12
+MID_SESSION_OFFLOAD_MIN_DISTINCT_FILES = 5
+MID_SESSION_OFFLOAD_MAX_WRITES = 1
+MID_SESSION_OFFLOAD_ZERO_WRITE_STREAK = 15
+MID_SESSION_OFFLOAD_ZERO_WRITE_DISTINCT_FILES = 6
+_MAX_TRACKED_DISTINCT_READ_FILES = 64
 _HEAVY_HIGH_MODEL_RE = re.compile(r"(?:carbon[^a-z0-9]*(?:high|extra|xhigh)|opus(?![^a-z0-9]*(?:low|medium)))", re.IGNORECASE)
 _SOURCE_CODE_EXTS = {
     ".py", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
@@ -43,6 +48,13 @@ _SOURCE_CODE_EXTS = {
 _READONLY_TOOL_NAMES = {
     "read_file", "view_file", "list_dir", "find_by_name", "grep_search",
     "view_file_outline", "view_code_item", "read_resource", "list_resources", "search_web",
+}
+_FILE_READ_TOOL_NAMES = {
+    "read_file", "view_file", "view_file_outline", "view_code_item",
+}
+_WRITE_TOOL_NAMES = {
+    "edit_file", "write_file", "write_to_file",
+    "replace_file_content", "multi_replace_file_content",
 }
 _READONLY_CMD_PREFIXES = (
     "git status", "git log", "git diff", "git show", "git grep",
@@ -86,9 +98,9 @@ _ALL_SOFT_WARN_FLAGS = (
     "large_source_read_warn",
     "cache_drop_warn",
     "model_switch_warn",
+    "web_offload_mid_session_warn",
 )
-BUDGET_WARN_STATE_VERSION = 3
-
+BUDGET_WARN_STATE_VERSION = 4
 
 def _unquote_arg(val: Any) -> str:
     """解包 transcript 中可能被 JSON 二次引号包裹的字符串参数。"""
@@ -136,6 +148,20 @@ def _is_readonly_tool_call(tool_name: str, args: Any) -> bool:
         return any(cmd.startswith(prefix) for prefix in _READONLY_CMD_PREFIXES)
     return False
 
+
+def _is_write_tool_call(tool_name: str) -> bool:
+    """判断单次工具调用是否属于代码/文件写入操作。"""
+    return str(tool_name or "").strip().lower() in _WRITE_TOOL_NAMES
+
+
+def _normalize_read_file_key(tool_name: str, args: Any) -> str:
+    """提取并归一化文件读取工具的非图片目标路径键，用于跨文件只读广度统计。"""
+    if str(tool_name or "").strip().lower() not in _FILE_READ_TOOL_NAMES:
+        return ""
+    p_val = _extract_tool_path(args)
+    if not p_val or _IMAGE_READ_EXT_RE.search(p_val):
+        return ""
+    return p_val.replace("\\", "/").strip().lower()
 
 def _is_unbounded_large_source_read(
     tc_name: str,
@@ -363,6 +389,11 @@ class SessionBudgetProber:
         last_planner_model: str = acc.get("last_planner_model", "")
         planner_resp_seen: int = int(acc.get("planner_resp_seen", 0) or 0)
         heavy_readonly_streak: int = int(acc.get("heavy_readonly_streak", 0) or 0)
+        user_turn_count: int = int(acc.get("user_turn_count", 0) or 0)
+        readonly_tool_calls: int = int(acc.get("readonly_tool_calls", 0) or 0)
+        readonly_streak: int = int(acc.get("readonly_streak", 0) or 0)
+        write_tool_calls: int = int(acc.get("write_tool_calls", 0) or 0)
+        distinct_read_files = set(acc.get("distinct_read_files") or [])
         total_steps: int = int(acc.get("total_steps", 0) or 0)
         total_tool_calls: int = int(acc.get("total_tool_calls", 0) or 0)
         image_read_count: int = int(acc.get("image_read_count", 0) or 0)
@@ -374,7 +405,6 @@ class SessionBudgetProber:
         cache_drop_fresh_tokens: int = int(acc.get("cache_drop_fresh_tokens", 0) or 0)
         model_switch_count: int = int(acc.get("model_switch_count", 0) or 0)
         large_source_read_hit: Optional[Dict[str, Any]] = acc.get("large_source_read_hit")
-
         parsed_entries: List[Dict[str, Any]] = []
         planner_tool_entry_indices: List[int] = []
 
@@ -403,6 +433,7 @@ class SessionBudgetProber:
 
             etype = entry.get("type", "")
             if etype == "USER_INPUT":
+                user_turn_count += 1
                 content_str = entry.get("content")
                 if isinstance(content_str, str) and "Model Selection" in content_str:
                     m_mod = _MODEL_SELECTION_RE.findall(content_str)
@@ -462,11 +493,22 @@ class SessionBudgetProber:
                         if os.path.basename(p_val.replace("\\", "/")).lower() == "media_0.png":
                             media_0_read_count += 1
                     if etype == "PLANNER_RESPONSE" and tc_name:
-                        if is_heavy_high and _is_readonly_tool_call(tc_name, tc_args):
+                        is_ro_call = _is_readonly_tool_call(tc_name, tc_args)
+                        if is_heavy_high and is_ro_call:
                             heavy_readonly_streak += 1
                         else:
                             heavy_readonly_streak = 0
-
+                        if is_ro_call:
+                            readonly_tool_calls += 1
+                            readonly_streak += 1
+                            if len(distinct_read_files) < _MAX_TRACKED_DISTINCT_READ_FILES:
+                                rf_key = _normalize_read_file_key(tc_name, tc_args)
+                                if rf_key:
+                                    distinct_read_files.add(rf_key)
+                        else:
+                            readonly_streak = 0
+                            if _is_write_tool_call(tc_name):
+                                write_tool_calls += 1
             content = entry.get("content")
             if isinstance(content, str) and content:
                 is_dup_plan_handoff = (
@@ -522,6 +564,11 @@ class SessionBudgetProber:
         acc["last_planner_model"] = last_planner_model
         acc["planner_resp_seen"] = planner_resp_seen
         acc["heavy_readonly_streak"] = heavy_readonly_streak
+        acc["user_turn_count"] = user_turn_count
+        acc["readonly_tool_calls"] = readonly_tool_calls
+        acc["readonly_streak"] = readonly_streak
+        acc["write_tool_calls"] = write_tool_calls
+        acc["distinct_read_files"] = sorted(distinct_read_files)[:_MAX_TRACKED_DISTINCT_READ_FILES]
         acc["total_steps"] = total_steps
         acc["total_tool_calls"] = total_tool_calls
         acc["image_read_count"] = image_read_count
@@ -562,8 +609,12 @@ class SessionBudgetProber:
                 "image_read_count": 0,
                 "media_0_read_count": 0,
                 "heavy_model_consecutive_readonly_tools": 0,
-                "active_model": "",
-                "large_source_read_hit": None,
+                "user_turn_count": 0,
+                "readonly_tool_calls": 0,
+                "readonly_streak": 0,
+                "write_tool_calls": 0,
+                "distinct_read_files_count": 0,
+                "active_model": "",                "large_source_read_hit": None,
                 "single_tool_turn_ratio": 0.0,
                 "cache_expiry_gaps_over_60s": 0,
                 "cache_drop_events": 0,
@@ -584,8 +635,12 @@ class SessionBudgetProber:
             "image_read_count": 0,
             "media_0_read_count": 0,
             "heavy_readonly_streak": 0,
-            "active_model": "",
-            "large_source_read_hit": None,
+            "user_turn_count": 0,
+            "readonly_tool_calls": 0,
+            "readonly_streak": 0,
+            "write_tool_calls": 0,
+            "distinct_read_files": [],
+            "active_model": "",            "large_source_read_hit": None,
             "planner_tool_turns": 0,
             "single_tool_turns": 0,
             "cache_expiry_gaps_over_60s": 0,
@@ -680,6 +735,12 @@ class SessionBudgetProber:
         image_read_count = int(acc.get("image_read_count", 0) or 0)
         media_0_read_count = int(acc.get("media_0_read_count", 0) or 0)
         heavy_readonly_streak = int(acc.get("heavy_readonly_streak", 0) or 0)
+        user_turn_count = int(acc.get("user_turn_count", 0) or 0)
+        readonly_tool_calls = int(acc.get("readonly_tool_calls", 0) or 0)
+        readonly_streak = int(acc.get("readonly_streak", 0) or 0)
+        write_tool_calls = int(acc.get("write_tool_calls", 0) or 0)
+        distinct_read_files_raw = acc.get("distinct_read_files")
+        distinct_read_files_count = len(distinct_read_files_raw) if isinstance(distinct_read_files_raw, list) else 0
         active_model = str(acc.get("active_model", "") or "")
         large_source_read_hit = acc.get("large_source_read_hit")
         planner_tool_turns = int(acc.get("planner_tool_turns", 0) or 0)
@@ -730,8 +791,12 @@ class SessionBudgetProber:
             "image_read_count": image_read_count,
             "media_0_read_count": media_0_read_count,
             "heavy_model_consecutive_readonly_tools": heavy_readonly_streak,
-            "active_model": active_model,
-            "large_source_read_hit": large_source_read_hit,
+            "user_turn_count": user_turn_count,
+            "readonly_tool_calls": readonly_tool_calls,
+            "readonly_streak": readonly_streak,
+            "write_tool_calls": write_tool_calls,
+            "distinct_read_files_count": distinct_read_files_count,
+            "active_model": active_model,            "large_source_read_hit": large_source_read_hit,
             "single_tool_turn_ratio": single_tool_turn_ratio,
             "cache_expiry_gaps_over_60s": cache_expiry_gaps_over_60s,
             "cache_drop_events": cache_drop_events,
@@ -899,6 +964,7 @@ def handle_post_invocation(
                         and b'"usageMetadata"' not in delta
                         and b"Model Selection" not in delta
                         and b'"model"' not in delta
+                        and b'"USER_INPUT"' not in delta
                     )
                 ):
                     saved_copy = dict(saved)
@@ -985,8 +1051,7 @@ def handle_post_invocation(
         fresh_k = round(cache_drop_fresh / 1000.0, 1)
         sys_parts.append(
             f"🧯 【AGY-OS 缓存断崖预警 (SPEC-34)】本活跃段已检测到 {cache_drops} 次前缀缓存归零冷读"
-            f"（累计全价重算约 {fresh_k}k input_tokens）。本提醒不中断执行，建议尽快收尾并执行 `/compact` 或新开窗口缩小爆炸半径，"
-            "并确认 `Settings -> AI Credit Overages` 已设为 `Never`。"
+            f"（累计全价重算约 {fresh_k}k input_tokens）。本提醒不中断执行，建议尽快收尾或新开窗口缩小爆炸半径。"
         )
 
     m_switches = int(session_info.get("model_switch_count", 0) or 0)
@@ -1002,6 +1067,32 @@ def handle_post_invocation(
         sys_parts.append(
             f"🔀 【AGY-OS 长窗切模预警 (SPEC-34)】检测到当前长会话（{est_k}k Tokens / {total_steps} 步）中途已切换模型/档位 {m_switches} 次，"
             "易击穿前缀缓存导致全量冷读扣额。本提醒不中断执行，后续如需更换模型档位建议直接新开窗口接力。"
+        )
+
+    user_turns = int(session_info.get("user_turn_count", 0) or 0)
+    ro_calls = int(session_info.get("readonly_tool_calls", 0) or 0)
+    ro_streak = int(session_info.get("readonly_streak", 0) or 0)
+    wr_calls = int(session_info.get("write_tool_calls", 0) or 0)
+    distinct_files = int(session_info.get("distinct_read_files_count", 0) or 0)
+    mid_session_expanded = (
+        user_turns >= 2
+        and ro_calls >= MID_SESSION_OFFLOAD_MIN_READONLY
+        and distinct_files >= MID_SESSION_OFFLOAD_MIN_DISTINCT_FILES
+        and wr_calls <= MID_SESSION_OFFLOAD_MAX_WRITES
+    )
+    first_turn_deep_ro = (
+        wr_calls == 0
+        and ro_streak >= MID_SESSION_OFFLOAD_ZERO_WRITE_STREAK
+        and distinct_files >= MID_SESSION_OFFLOAD_ZERO_WRITE_DISTINCT_FILES
+    )
+    if (mid_session_expanded or first_turn_deep_ro) and "web_offload_mid_session_warn" not in warned_flags:
+        warned_flags.append("web_offload_mid_session_warn")
+        state_dirty = True
+        sys_parts.append(
+            f"🌐 【AGY-OS 中途外脑分流提醒 (SPEC-39)】检测到当前活跃段已累计执行 {ro_calls} 次只读探索、"
+            f"跨 {distinct_files} 个文件查证且写操作仅 {wr_calls} 次，任务已演变为高读低写跨文件排查。"
+            "本提醒不中断当前推进，建议将后续全盘会诊或补丁起草卸载至 Gemini 网页外脑（`agy-web-mcp`）省本地额度，"
+            "传回后在本窗口说 **“接外脑球”** 轻量审查落盘验绿。"
         )
 
     if state_dirty:
