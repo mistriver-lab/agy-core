@@ -674,7 +674,7 @@ trigger: always_on
             return {"status": "error", "message": f"目录不存在: {d_path}", "upgraded_projects": []}
 
         excluded_names = {
-            "项目构建器", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
+            "项目构建器", "agy-core", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
             "node_modules", ".git", ".idea", ".vscode"
         }
 
@@ -814,7 +814,7 @@ trigger: always_on
             return {"status": "error", "message": f"目录不存在: {d_path}"}
 
         excluded_names = {
-            "项目构建器", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
+            "项目构建器", "agy-core", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
             "node_modules", ".git", ".idea", ".vscode",
         }
 
@@ -894,6 +894,7 @@ trigger: always_on
 
         excluded_names = {
             "AGY-OS",
+            "agy-core",
             "新建文件夹",
             "项目归档_已分类",
             ".tmp.driveupload",
@@ -1126,7 +1127,7 @@ trigger: always_on
             return {"status": "error", "message": f"目录不存在: {d_path}"}
 
         excluded_names = {
-            "项目构建器", "AGY-OS", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
+            "项目构建器", "AGY-OS", "agy-core", "新建文件夹", "项目归档_已分类", ".tmp.driveupload",
             "node_modules", ".git", ".idea", ".vscode",
         }
 
@@ -1214,6 +1215,7 @@ trigger: always_on
 
         excluded_names = {
             "AGY-OS",
+            "agy-core",
             "新建文件夹",
             "项目归档_已分类",
             ".tmp.driveupload",
@@ -1326,7 +1328,7 @@ trigger: always_on
         if not d_path.exists():
             return {"status": "error", "message": f"目录不存在: {d_path}", "results": []}
 
-        excluded_names = {"项目构建器", "AGY-OS"}
+        excluded_names = {"项目构建器", "AGY-OS", "agy-core"}
         if not include_template:
             excluded_names.add("反重力标准空白工程模板")
 
@@ -1433,6 +1435,7 @@ trigger: always_on
 
         excluded_names = {
             "AGY-OS",
+            "agy-core",
             "新建文件夹",
             "项目归档_已分类",
             ".tmp.driveupload",
@@ -1512,6 +1515,7 @@ trigger: always_on
 
         excluded_names = {
             "AGY-OS",
+            "agy-core",
             "新建文件夹",
             "项目归档_已分类",
             ".tmp.driveupload",

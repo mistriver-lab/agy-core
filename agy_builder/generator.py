@@ -25,20 +25,13 @@ logger = logging.getLogger(__name__)
 
 
 def _load_template_plugin(template_id: str) -> Optional[Any]:
-    """按 template_id 从 entry_points('agy_core.templates') 或本地兜底模块动态加载模板插件。"""
+    """按 template_id 从 entry_points('agy_core.templates') 动态加载模板插件。"""
     try:
         for ep in entry_points(group="agy_core.templates"):
             if ep.name == template_id:
                 return ep.load()
     except Exception as exc:
         logger.debug("加载模板插件 entry_point 失败 [%s]: %s", template_id, exc)
-    fallback_map = {
-        "wechat-soul-mirror": "agy_builder.soul_mirror_template",
-        "grid-vision-auditor": "agy_builder.grid_vision_template",
-    }
-    mod_name = fallback_map.get(template_id)
-    if mod_name and importlib.util.find_spec(mod_name) is not None:
-        return importlib.import_module(mod_name)
     return None
 
 

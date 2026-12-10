@@ -32,7 +32,7 @@ _paths = SubstratePaths()
 _DLQ_SKIP_EXACT_NAMES = frozenset({"handover.json", "intent_handover_latest.json"})
 _DLQ_SKIP_PREFIXES = ("crash_", "ack_")
 
-EXCLUDED_INFRA_APPS = {"项目构建器", "反重力标准空白工程模板", "AGY-OS"}
+EXCLUDED_INFRA_APPS = {"项目构建器", "反重力标准空白工程模板", "AGY-OS", "agy-core"}
 UNMODIFIED_LEGACY_SKILL_MD5 = {
     "generative-ui-expert": "0ff40e7f1847c6e148f09ac13b846e9a",
     "git-workflow-pro": "0006221ae3b614b998d2506c4e762e3d",

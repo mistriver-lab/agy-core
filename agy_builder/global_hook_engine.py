@@ -27,8 +27,11 @@ MEDIA0_READ_WARN_THRESHOLD = 3
 IMAGE_READ_BLOCK_THRESHOLD = 8
 HEAVY_MODEL_READONLY_WARN_THRESHOLD = 10
 LARGE_SOURCE_LINE_THRESHOLD = 800
-CACHE_DROP_FRESH_MIN_TOKENS = 30_000
+CACHE_TTL_SECONDS = 300.0
+CACHE_DROP_FRESH_MIN_TOKENS = 45_000
 CACHE_DROP_WARN_COUNT = 2
+IDLE_CACHE_EXPIRY_MIN_TOKENS = 80_000
+IDLE_CACHE_EXPIRY_WARN_COUNT = 1
 MODEL_SWITCH_WARN_THRESHOLD = 3
 MODEL_SWITCH_MIN_CONTEXT_K = 40.0
 MODEL_SWITCH_MIN_STEPS = 30
@@ -66,41 +69,73 @@ _MODEL_SELECTION_RE = re.compile(r"Model Selection` from .*? to ([^.\n<]+)")
 
 def _norm_model_key(raw: str) -> str:
     """规范化模型名称以便 USER_INPUT 与 PLANNER_RESPONSE 跨格式一致比对。"""
-    return re.sub(r"[\s()\-_]+", "-", str(raw or "").strip().lower()).strip("-")
+    return re.sub(r"[\s()\-_.]+", "-", str(raw or "").strip().lower()).strip("-")
+
+
+def _extract_usage_breakdown(entry: Dict[str, Any]) -> Tuple[int, int, int]:
+    """
+    从顶层或嵌套 usage/usageMetadata 中统一提取 (fresh_tokens, cache_read_tokens, total_prompt_tokens)：
+    - Gemini (promptTokenCount / cachedContentTokenCount) 与 OpenAI (prompt_tokens / prompt_tokens_details.cached_tokens)
+      的总输入字段已包含缓存命中，fresh_tokens = max(0, total_prompt - cache_read)；
+    - Anthropic / 顶层直出 (input_tokens + cache_creation_input_tokens + cache_read_input_tokens)
+      中 input_tokens 为未命中缓存部分，cache_creation 属于写缓存冷建成本，均计入 fresh_tokens。
+    """
+    inp = int(entry.get("input_tokens") or 0)
+    cache_create = int(entry.get("cache_creation_input_tokens") or 0)
+    cache_read = int(entry.get("cache_read_tokens") or entry.get("cache_read_input_tokens") or 0)
+    total_inclusive = int(entry.get("promptTokenCount") or entry.get("prompt_tokens") or 0)
+
+    for container_key in ("usage", "usageMetadata", "usage_metadata"):
+        sub = entry.get(container_key)
+        if not isinstance(sub, dict):
+            continue
+        if inp == 0 and sub.get("input_tokens") is not None:
+            inp = int(sub.get("input_tokens") or 0)
+        if cache_create == 0 and sub.get("cache_creation_input_tokens") is not None:
+            cache_create = int(sub.get("cache_creation_input_tokens") or 0)
+        if total_inclusive == 0:
+            raw_tot = sub.get("promptTokenCount") or sub.get("prompt_tokens")
+            if raw_tot is not None:
+                total_inclusive = int(raw_tot or 0)
+        if cache_read == 0:
+            details = sub.get("prompt_tokens_details")
+            nested_cached = details.get("cached_tokens") if isinstance(details, dict) else 0
+            cache_read = int(
+                sub.get("cache_read_tokens")
+                or sub.get("cache_read_input_tokens")
+                or sub.get("cachedContentTokenCount")
+                or nested_cached
+                or 0
+            )
+
+    if inp > 0 or cache_create > 0:
+        fresh = inp + cache_create
+        total_prompt = fresh + cache_read
+    elif total_inclusive > 0:
+        total_prompt = total_inclusive
+        fresh = max(0, total_inclusive - cache_read)
+    else:
+        fresh = 0
+        total_prompt = cache_read
+    return fresh, cache_read, total_prompt
 
 
 def _extract_usage_tokens(entry: Dict[str, Any]) -> Tuple[int, int]:
-    """从顶层或嵌套 usage/usageMetadata 中提取 (input_tokens, cache_read_tokens)。"""
-    inp = int(entry.get("input_tokens") or 0)
-    cache = int(entry.get("cache_read_tokens") or entry.get("cache_read_input_tokens") or 0)
-    if inp == 0 or cache == 0:
-        for container_key in ("usage", "usageMetadata", "usage_metadata"):
-            sub = entry.get(container_key)
-            if isinstance(sub, dict):
-                if inp == 0:
-                    inp = int(
-                        sub.get("input_tokens")
-                        or sub.get("promptTokenCount")
-                        or sub.get("prompt_tokens")
-                        or 0
-                    )
-                if cache == 0:
-                    cache = int(
-                        sub.get("cache_read_tokens")
-                        or sub.get("cache_read_input_tokens")
-                        or sub.get("cachedContentTokenCount")
-                        or 0
-                    )
-    return inp, cache
+    """向后兼容封装：返回 (fresh_input_tokens, cache_read_tokens)。"""
+    fresh, cache_read, _ = _extract_usage_breakdown(entry)
+    return fresh, cache_read
+
+
 _ALL_SOFT_WARN_FLAGS = (
     "image_read_warn",
     "heavy_readonly_warn",
     "large_source_read_warn",
     "cache_drop_warn",
+    "idle_cache_expiry_warn",
     "model_switch_warn",
     "web_offload_mid_session_warn",
 )
-BUDGET_WARN_STATE_VERSION = 4
+BUDGET_WARN_STATE_VERSION = 5
 
 def _unquote_arg(val: Any) -> str:
     """解包 transcript 中可能被 JSON 二次引号包裹的字符串参数。"""
@@ -385,9 +420,12 @@ class SessionBudgetProber:
         seen_plan_prefixes = set(acc.get("seen_plan_prefixes") or [])
         est_parts: List[str] = []
         prev_ts: Optional[float] = acc.get("prev_ts")
+        last_planner_ts: Optional[float] = acc.get("last_planner_ts")
         active_model: str = acc.get("active_model", "")
         last_planner_model: str = acc.get("last_planner_model", "")
         planner_resp_seen: int = int(acc.get("planner_resp_seen", 0) or 0)
+        usage_resp_seen: int = int(acc.get("usage_resp_seen", planner_resp_seen) or 0)
+        pending_read_tcs: List[Dict[str, Any]] = list(acc.get("pending_read_tcs") or [])
         heavy_readonly_streak: int = int(acc.get("heavy_readonly_streak", 0) or 0)
         user_turn_count: int = int(acc.get("user_turn_count", 0) or 0)
         readonly_tool_calls: int = int(acc.get("readonly_tool_calls", 0) or 0)
@@ -403,6 +441,9 @@ class SessionBudgetProber:
         cache_expiry_gaps_over_60s: int = int(acc.get("cache_expiry_gaps_over_60s", 0) or 0)
         cache_drop_events: int = int(acc.get("cache_drop_events", 0) or 0)
         cache_drop_fresh_tokens: int = int(acc.get("cache_drop_fresh_tokens", 0) or 0)
+        idle_cache_expiry_events: int = int(acc.get("idle_cache_expiry_events", 0) or 0)
+        idle_cache_expiry_fresh_tokens: int = int(acc.get("idle_cache_expiry_fresh_tokens", 0) or 0)
+        last_api_context_tokens_k: float = float(acc.get("last_api_context_tokens_k", 0.0) or 0.0)
         model_switch_count: int = int(acc.get("model_switch_count", 0) or 0)
         large_source_read_hit: Optional[Dict[str, Any]] = acc.get("large_source_read_hit")
         parsed_entries: List[Dict[str, Any]] = []
@@ -446,14 +487,26 @@ class SessionBudgetProber:
                             last_planner_model = norm_m
             elif etype == "PLANNER_RESPONSE":
                 planner_resp_seen += 1
-                inp_tok, cache_tok = _extract_usage_tokens(entry)
-                if (
-                    planner_resp_seen > 1
-                    and inp_tok >= CACHE_DROP_FRESH_MIN_TOKENS
-                    and (cache_tok == 0 or inp_tok >= cache_tok * 3)
-                ):
-                    cache_drop_events += 1
-                    cache_drop_fresh_tokens += inp_tok
+                fresh_tok, cache_tok, total_prompt_tok = _extract_usage_breakdown(entry)
+                if total_prompt_tok > 0:
+                    usage_resp_seen += 1
+                    last_api_context_tokens_k = round(total_prompt_tok / 1000.0, 1)
+                    planner_gap: Optional[float] = (
+                        (cur_ts - last_planner_ts)
+                        if (cur_ts is not None and last_planner_ts is not None)
+                        else None
+                    )
+                    is_cache_cold = (cache_tok == 0 or fresh_tok >= cache_tok * 3)
+                    if usage_resp_seen > 1 and is_cache_cold:
+                        if planner_gap is not None and planner_gap > CACHE_TTL_SECONDS:
+                            if fresh_tok >= IDLE_CACHE_EXPIRY_MIN_TOKENS:
+                                idle_cache_expiry_events += 1
+                                idle_cache_expiry_fresh_tokens += fresh_tok
+                        elif fresh_tok >= CACHE_DROP_FRESH_MIN_TOKENS:
+                            cache_drop_events += 1
+                            cache_drop_fresh_tokens += fresh_tok
+                    if cur_ts is not None:
+                        last_planner_ts = cur_ts
                 raw_model = entry.get("model")
                 if isinstance(raw_model, str) and raw_model.strip():
                     active_model = raw_model.strip()
@@ -523,6 +576,34 @@ class SessionBudgetProber:
             if isinstance(err, str) and err:
                 est_parts.append(err)
 
+        # 跨增量批次兜底：若上一批末尾的 read_file/view_file 尚未等到 GENERIC 结果，先与本批开头的 GENERIC 配对
+        if pending_read_tcs and large_source_read_hit is None and parsed_entries:
+            leading_generics: List[str] = []
+            for f_entry in parsed_entries:
+                f_type = f_entry.get("type", "")
+                if f_type in ("PLANNER_RESPONSE", "USER_INPUT", "CHECKPOINT"):
+                    break
+                if f_type == "GENERIC":
+                    c_txt = f_entry.get("content")
+                    if isinstance(c_txt, str):
+                        leading_generics.append(c_txt)
+            if leading_generics:
+                for tc_pos, tc in enumerate(pending_read_tcs):
+                    tc_name = tc.get("name") or ""
+                    tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                    matched_res = (
+                        leading_generics[tc_pos]
+                        if tc_pos < len(leading_generics) and len(leading_generics) == len(pending_read_tcs)
+                        else ("\n".join(leading_generics) if len(pending_read_tcs) == 1 else "")
+                    )
+                    hit = _is_unbounded_large_source_read(tc_name, tc_args, matched_res)
+                    if hit:
+                        large_source_read_hit = {"path": hit[0], "lines": hit[1]}
+                        break
+                pending_read_tcs = []
+            elif any(e.get("type") in ("PLANNER_RESPONSE", "USER_INPUT", "CHECKPOINT") for e in parsed_entries):
+                pending_read_tcs = []
+
         for p_idx in reversed(planner_tool_entry_indices[-2:]):
             p_entry = parsed_entries[p_idx]
             tcs = p_entry.get("tool_calls") or []
@@ -536,6 +617,12 @@ class SessionBudgetProber:
                     c_txt = f_entry.get("content")
                     if isinstance(c_txt, str):
                         generic_texts.append(c_txt)
+            if not generic_texts and p_idx == planner_tool_entry_indices[-1]:
+                pending_read_tcs = [
+                    {"name": tc.get("name") or tc.get("tool_name") or "", "args": tc.get("args") if isinstance(tc.get("args"), dict) else {}}
+                    for tc in tcs
+                    if isinstance(tc, dict) and (tc.get("name") or tc.get("tool_name") or "") in ("read_file", "view_file")
+                ]
             for tc_pos, tc in enumerate(tcs):
                 if not isinstance(tc, dict):
                     continue
@@ -551,6 +638,7 @@ class SessionBudgetProber:
                 hit = _is_unbounded_large_source_read(tc_name, tc_args, matched_res)
                 if hit:
                     large_source_read_hit = {"path": hit[0], "lines": hit[1]}
+                    pending_read_tcs = []
                     break
             if large_source_read_hit is not None:
                 break
@@ -560,9 +648,12 @@ class SessionBudgetProber:
         acc["est_context_tokens_k"] = round(base_tokens_k + delta_tokens_k, 2)
         acc["seen_plan_prefixes"] = list(seen_plan_prefixes)[-10:]
         acc["prev_ts"] = prev_ts
+        acc["last_planner_ts"] = last_planner_ts
         acc["active_model"] = active_model
         acc["last_planner_model"] = last_planner_model
         acc["planner_resp_seen"] = planner_resp_seen
+        acc["usage_resp_seen"] = usage_resp_seen
+        acc["pending_read_tcs"] = pending_read_tcs
         acc["heavy_readonly_streak"] = heavy_readonly_streak
         acc["user_turn_count"] = user_turn_count
         acc["readonly_tool_calls"] = readonly_tool_calls
@@ -578,6 +669,9 @@ class SessionBudgetProber:
         acc["cache_expiry_gaps_over_60s"] = cache_expiry_gaps_over_60s
         acc["cache_drop_events"] = cache_drop_events
         acc["cache_drop_fresh_tokens"] = cache_drop_fresh_tokens
+        acc["idle_cache_expiry_events"] = idle_cache_expiry_events
+        acc["idle_cache_expiry_fresh_tokens"] = idle_cache_expiry_fresh_tokens
+        acc["last_api_context_tokens_k"] = last_api_context_tokens_k
         acc["model_switch_count"] = model_switch_count
         acc["large_source_read_hit"] = large_source_read_hit
 
@@ -619,7 +713,12 @@ class SessionBudgetProber:
                 "cache_expiry_gaps_over_60s": 0,
                 "cache_drop_events": 0,
                 "cache_drop_fresh_tokens": 0,
+                "idle_cache_expiry_events": 0,
+                "idle_cache_expiry_fresh_tokens": 0,
+                "last_api_context_tokens_k": 0.0,
                 "model_switch_count": 0,
+                "budget_window_tier": "1m",
+                "budget_workload_mode": "general_qa",
                 "status": "HEALTHY",
                 "should_warn": False,
                 "should_block": False,
@@ -640,16 +739,21 @@ class SessionBudgetProber:
             "readonly_streak": 0,
             "write_tool_calls": 0,
             "distinct_read_files": [],
-            "active_model": "",            "large_source_read_hit": None,
+            "active_model": "",
+            "large_source_read_hit": None,
             "planner_tool_turns": 0,
             "single_tool_turns": 0,
             "cache_expiry_gaps_over_60s": 0,
             "cache_drop_events": 0,
             "cache_drop_fresh_tokens": 0,
+            "idle_cache_expiry_events": 0,
+            "idle_cache_expiry_fresh_tokens": 0,
+            "last_api_context_tokens_k": 0.0,
             "model_switch_count": 0,
             "planner_resp_seen": 0,
             "last_planner_model": "",
             "prev_ts": None,
+            "last_planner_ts": None,
             "seen_plan_prefixes": [],
         }
         checkpoint_reset = False
@@ -714,18 +818,18 @@ class SessionBudgetProber:
                         )
 
                 if state_dir is not None and (not can_delta or file_size != saved.get("last_scan_offset")):
-                    new_state = dict(saved) if isinstance(saved, dict) else {}
-                    new_state.update({
-                        "state_version": BUDGET_WARN_STATE_VERSION,
-                        "checkpoint_sig": checkpoint_sig,
-                        "checkpoint_reset": checkpoint_reset,
-                        "header_hash": header_hash,
-                        "last_scan_offset": file_size,
-                        "metrics": acc,
-                    })
-                    new_state.setdefault("warned_levels", [])
-                    new_state.setdefault("warned_flags", [])
-                    _save_budget_warn_state(state_file, new_state)
+                    _merge_and_save_budget_warn_state(
+                        state_file,
+                        checkpoint_sig,
+                        updates={
+                            "state_version": BUDGET_WARN_STATE_VERSION,
+                            "checkpoint_sig": checkpoint_sig,
+                            "checkpoint_reset": checkpoint_reset,
+                            "header_hash": header_hash,
+                            "last_scan_offset": file_size,
+                            "metrics": acc,
+                        },
+                    )
             except Exception as e:
                 logger.debug("读取 transcript 异常 [%s]: %s", transcript_path, e)
 
@@ -748,6 +852,9 @@ class SessionBudgetProber:
         cache_expiry_gaps_over_60s = int(acc.get("cache_expiry_gaps_over_60s", 0) or 0)
         cache_drop_events = int(acc.get("cache_drop_events", 0) or 0)
         cache_drop_fresh_tokens = int(acc.get("cache_drop_fresh_tokens", 0) or 0)
+        idle_cache_expiry_events = int(acc.get("idle_cache_expiry_events", 0) or 0)
+        idle_cache_expiry_fresh_tokens = int(acc.get("idle_cache_expiry_fresh_tokens", 0) or 0)
+        last_api_context_tokens_k = float(acc.get("last_api_context_tokens_k", 0.0) or 0.0)
         model_switch_count = int(acc.get("model_switch_count", 0) or 0)
 
         if not checkpoint_reset and parsed_step_idx > 0:
@@ -755,29 +862,43 @@ class SessionBudgetProber:
 
         single_tool_turn_ratio = round(single_tool_turns / planner_tool_turns, 2) if planner_tool_turns > 0 else 0.0
 
-        budget_eval = classify_context_budget(total_steps, est_context_tokens_k)
+        budget_eval = classify_context_budget(
+            total_steps,
+            est_context_tokens_k,
+            model_name=active_model,
+            write_tool_calls=write_tool_calls,
+            total_tool_calls=total_tool_calls,
+        )
         status = budget_eval["status"]
         should_warn = budget_eval["should_warn"]
         should_block = budget_eval["should_block"]
         trigger = budget_eval["trigger"]
+        eff_y_tok = budget_eval["yellow_tokens_k"]
+        eff_r_tok = budget_eval["red_tokens_k"]
+        eff_y_step = budget_eval["yellow_steps"]
+        eff_r_step = budget_eval["red_steps"]
+        window_tier = budget_eval["window_tier"]
+        workload_mode = budget_eval["workload_mode"]
+        mode_label = "重度编码" if workload_mode == "heavy_coding" else "常规问答"
+        profile_tag = f"{window_tier}/{mode_label}"
         message = ""
 
         if status == "RED_CRITICAL":
             trigger_desc = (
-                f"当前活跃上下文估算已达约 {est_context_tokens_k}k Tokens (>= {RED_CONTEXT_TOKENS_K}k 红线)"
+                f"当前活跃上下文估算已达约 {est_context_tokens_k}k Tokens (>= {eff_r_tok}k 红线 | 档位 {profile_tag})"
                 if trigger == "tokens"
-                else f"当前活跃会话步数已达 {total_steps} 步 (>= {RED_STEP_THRESHOLD} 步兜底红线)"
+                else f"当前活跃会话步数已达 {total_steps} 步 (>= {eff_r_step} 步兜底红线 | 档位 {profile_tag})"
             )
             message = (
                 f"🔴 【AGY-OS 上下文红线强提醒 (SPEC-34)】{trigger_desc}！"
-                f"（活跃上下文约 {est_context_tokens_k}k Tokens | 活跃 {total_steps} 步 / 兜底红线 {RED_STEP_THRESHOLD} 步）\n"
+                f"（活跃上下文约 {est_context_tokens_k}k Tokens | 活跃 {total_steps} 步 / 兜底红线 {eff_r_step} 步）\n"
                 "底层上下文已高水位膨胀，本红线不中断当前正常收尾或连续操作，但请勿开启无关长程新任务！\n"
                 "👉 建议动作: 当前任务闭环并更新 STATE.md 后，立即执行 `/compact` 或向用户输出【换窗减负提醒】，基于 STATE.md 新开会话 0 成本接力！"
             )
         elif status == "YELLOW_WARNING":
             message = (
                 f"⚠️ 【AGY-OS 上下文黄线预警 (SPEC-34)】当前活跃上下文估算约 {est_context_tokens_k}k Tokens"
-                f"（黄线 {YELLOW_CONTEXT_TOKENS_K}k），活跃 {total_steps} 步（兜底黄线 {YELLOW_STEP_THRESHOLD} 步）！\n"
+                f"（黄线 {eff_y_tok}k | 档位 {profile_tag}），活跃 {total_steps} 步（兜底黄线 {eff_y_step} 步）！\n"
                 "上下文注意力开始稀释，当前任务收尾后可执行原生 /compact 压缩上下文，或基于 STATE.md 换窗。"
             )
 
@@ -796,12 +917,18 @@ class SessionBudgetProber:
             "readonly_streak": readonly_streak,
             "write_tool_calls": write_tool_calls,
             "distinct_read_files_count": distinct_read_files_count,
-            "active_model": active_model,            "large_source_read_hit": large_source_read_hit,
+            "active_model": active_model,
+            "large_source_read_hit": large_source_read_hit,
             "single_tool_turn_ratio": single_tool_turn_ratio,
             "cache_expiry_gaps_over_60s": cache_expiry_gaps_over_60s,
             "cache_drop_events": cache_drop_events,
             "cache_drop_fresh_tokens": cache_drop_fresh_tokens,
+            "idle_cache_expiry_events": idle_cache_expiry_events,
+            "idle_cache_expiry_fresh_tokens": idle_cache_expiry_fresh_tokens,
+            "last_api_context_tokens_k": last_api_context_tokens_k,
             "model_switch_count": model_switch_count,
+            "budget_window_tier": window_tier,
+            "budget_workload_mode": workload_mode,
             "status": status,
             "should_warn": should_warn,
             "should_block": should_block,
@@ -889,6 +1016,33 @@ def _save_budget_warn_state(state_file: Path, data: Dict[str, Any]) -> None:
         logger.debug("保存水位预警状态失败 [%s]: %s", state_file, exc)
 
 
+def _merge_and_save_budget_warn_state(
+    state_file: Path,
+    checkpoint_sig: str,
+    *,
+    warned_levels: Optional[List[str]] = None,
+    warned_flags: Optional[List[str]] = None,
+    updates: Optional[Dict[str, Any]] = None,
+) -> None:
+    """跨进程锁保护下合并并保存 budget_warn_state，同周期去重并集、新周期自动重置。"""
+    from .file_lock import file_lock
+
+    lock_path = state_file.with_suffix(".lock")
+    with file_lock(lock_path, blocking=True, timeout=0.3):
+        latest = _load_budget_warn_state(state_file)
+        same_cycle = str(latest.get("checkpoint_sig", "")) == str(checkpoint_sig)
+        base_levels = list(latest.get("warned_levels") or []) if same_cycle else []
+        base_flags = list(latest.get("warned_flags") or []) if same_cycle else []
+        merged_levels = list(dict.fromkeys(base_levels + list(warned_levels or [])))
+        merged_flags = list(dict.fromkeys(base_flags + list(warned_flags or [])))
+        if updates:
+            latest.update(updates)
+        latest["checkpoint_sig"] = checkpoint_sig
+        latest["warned_levels"] = merged_levels
+        latest["warned_flags"] = merged_flags
+        _save_budget_warn_state(state_file, latest)
+
+
 def handle_post_invocation(
     payload: Dict[str, Any],
     brain_dir: Optional[Path] = None,
@@ -896,7 +1050,7 @@ def handle_post_invocation(
 ) -> Dict[str, Any]:
     """
     PostInvocation Hook 处理器 (SPEC-34 真预警注入):
-    - 仅在模型调用结束后、跨过黄线 (>=140k / 200步) 或红线 (>=200k / 350步) 时，
+    - 仅在模型调用结束后、跨过黄线/红线阈值（见 `context_budget.py` 动态矩阵，默认 150k/220k tokens 或 200/300 步）时，
       通过官方 injectSteps -> systemMessage 注入 1 次；
     - 注意：因客户端 Go 层 ScrubInternalFields 对 map<string, string> 会 panic，严禁在 systemMessage 中附带 metadata；
     - 增补 5 项低打断温和改道提醒（同周期各注 1 次，绝不硬拦）：
@@ -955,26 +1109,34 @@ def handle_post_invocation(
                     f.seek(last_offset)
                     delta = f.read()
                 all_soft_warned = all(flag in warned_flags for flag in _ALL_SOFT_WARN_FLAGS)
-                if not _delta_has_checkpoint(delta) and (
-                    all_soft_warned
-                    or (
-                        b'"tool_calls"' not in delta
-                        and b'"input_tokens"' not in delta
-                        and b'"usage"' not in delta
-                        and b'"usageMetadata"' not in delta
-                        and b"Model Selection" not in delta
-                        and b'"model"' not in delta
-                        and b'"USER_INPUT"' not in delta
+                has_relevant_delta = _delta_has_checkpoint(delta) or any(
+                    marker in delta
+                    for marker in (
+                        b'"tool_calls"',
+                        b'"input_tokens"',
+                        b'"usage"',
+                        b'"usageMetadata"',
+                        b'"usage_metadata"',
+                        b'"promptTokenCount"',
+                        b'"prompt_tokens"',
+                        b'"cache_creation_input_tokens"',
+                        b"Model Selection",
+                        b'"model"',
+                        b'"USER_INPUT"',
                     )
-                ):
-                    saved_copy = dict(saved)
-                    saved_copy.update({
-                        "state_version": BUDGET_WARN_STATE_VERSION,
-                        "warned_levels": warned_levels,
-                        "warned_flags": warned_flags,
-                        "last_scan_offset": file_size,
-                    })
-                    _save_budget_warn_state(state_file, saved_copy)
+                )
+                if not _delta_has_checkpoint(delta) and (all_soft_warned or not has_relevant_delta):
+                    if all_soft_warned:
+                        _merge_and_save_budget_warn_state(
+                            state_file,
+                            checkpoint_sig,
+                            warned_levels=warned_levels,
+                            warned_flags=warned_flags,
+                            updates={
+                                "state_version": BUDGET_WARN_STATE_VERSION,
+                                "last_scan_offset": file_size,
+                            },
+                        )
                     return empty_res
         except OSError as exc:
             logger.debug("PostInvocation 读取轨迹异常 [%s]: %s", t_path, exc)
@@ -1050,8 +1212,19 @@ def handle_post_invocation(
         state_dirty = True
         fresh_k = round(cache_drop_fresh / 1000.0, 1)
         sys_parts.append(
-            f"🧯 【AGY-OS 缓存断崖预警 (SPEC-34)】本活跃段已检测到 {cache_drops} 次前缀缓存归零冷读"
-            f"（累计全价重算约 {fresh_k}k input_tokens）。本提醒不中断执行，建议尽快收尾或新开窗口缩小爆炸半径。"
+            f"🧯 【AGY-OS 缓存断崖预警 (SPEC-34)】本活跃段热窗内已检测到 {cache_drops} 次前缀缓存异常击穿冷读"
+            f"（累计全价重算约 {fresh_k}k fresh_tokens）。本提醒不中断执行，请勿中途切模或改动前置规则，建议尽快收尾并新开窗口缩小爆炸半径。"
+        )
+
+    idle_expiries = int(session_info.get("idle_cache_expiry_events", 0) or 0)
+    idle_expiry_fresh = int(session_info.get("idle_cache_expiry_fresh_tokens", 0) or 0)
+    if idle_expiries >= IDLE_CACHE_EXPIRY_WARN_COUNT and "idle_cache_expiry_warn" not in warned_flags:
+        warned_flags.append("idle_cache_expiry_warn")
+        state_dirty = True
+        idle_k = round(idle_expiry_fresh / 1000.0, 1)
+        sys_parts.append(
+            f"⏳ 【AGY-OS 缓存超时冷重启提醒 (SPEC-34)】检测到会话挂起超 {int(CACHE_TTL_SECONDS)}s 致前缀缓存自然过期，"
+            f"高水位全价重热约 {idle_k}k fresh_tokens。本提醒不中断执行，若后续仍有长程任务，建议整理 STATE.md 后新开轻窗继续。"
         )
 
     m_switches = int(session_info.get("model_switch_count", 0) or 0)
@@ -1096,17 +1269,16 @@ def handle_post_invocation(
         )
 
     if state_dirty:
-        latest_saved = _load_budget_warn_state(state_file)
-        latest_saved.update(
-            {
+        _merge_and_save_budget_warn_state(
+            state_file,
+            checkpoint_sig,
+            warned_levels=warned_levels,
+            warned_flags=warned_flags,
+            updates={
                 "state_version": BUDGET_WARN_STATE_VERSION,
-                "checkpoint_sig": checkpoint_sig,
-                "warned_levels": warned_levels,
-                "warned_flags": warned_flags,
                 "last_scan_offset": file_size,
-            }
+            },
         )
-        _save_budget_warn_state(state_file, latest_saved)
 
     if not sys_parts:
         return empty_res
@@ -1592,7 +1764,7 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
 
     # 2.0 SPEC-34 运行时真死循环熔断 (仅对非收尾操作检测连续相同调用 / 连续报错；水位预警已迁至 PostInvocation)
     conv_id = payload.get("conversationId") or payload.get("conversation_id")
-    transcript_path_str = payload.get("transcriptPath")
+    transcript_path_str = payload.get("transcriptPath") or payload.get("transcript_path")
 
     if conv_id or transcript_path_str:
         if not is_closing_operation(name, args):
@@ -1627,7 +1799,11 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
     # 2.25 SPEC-34 主线程单段累计直读图片 >= 8 张熔断（仅阻断看图，不影响代码编辑/命令/收尾）
     if _is_image_read_call(name, args) and (conv_id or transcript_path_str):
         prober = SessionBudgetProber(brain_dir=brain_dir)
-        info = prober.probe_session(conv_id, transcript_path_override=transcript_path_str)
+        info = prober.probe_session(
+            conv_id,
+            transcript_path_override=transcript_path_str,
+            state_dir=_get_budget_warn_state_dir(),
+        )
         img_count = int(info.get("image_read_count", 0) or 0)
         if img_count >= IMAGE_READ_BLOCK_THRESHOLD:
             return {

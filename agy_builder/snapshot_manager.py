@@ -1494,8 +1494,8 @@ if __name__ == "__main__":
                     sp_path = venv_dir / sp_sub
                     if sp_path.exists():
                         try:
-                            from agy_builder.substrate_paths import SubstratePaths
-                            substrate_root = SubstratePaths().desktop_dir / "项目构建器"
+                            # 依赖反转后指向当前运行态 agy-core 包父目录（兼容 editable 与 site-packages）
+                            substrate_root = Path(__file__).resolve().parent.parent
                             safe_path = str(substrate_root).replace("\\", "/")
                             ascii_escaped = safe_path.encode("ascii", "backslashreplace").decode("ascii")
                             pth_content = f"import sys; (lambda p: p not in sys.path and sys.path.insert(0, p))('{ascii_escaped}')\n"
