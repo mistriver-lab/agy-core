@@ -188,6 +188,11 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
         return False
     if _TRIVIAL_COMBO_RE.match(cleaned) or _QUIZ_CHOICE_RE.match(cleaned) or _TRIVIAL_EN_SHORT_RE.match(text):
         return False
+    if len(cleaned) <= 30 and not _TECH_ENTITY_RE.search(cleaned):
+        if cleaned.endswith(("吧", "吗", "呢", "么")) or any(
+            k in cleaned for k in ("是否", "是不是", "对不对", "想问", "怎么又")
+        ):
+            return False
     if len(cleaned) <= 20 and not _TECH_ENTITY_RE.search(cleaned):
         if any(pat in cleaned for pat in _TRIVIAL_CHAT_PATTERNS):
             return False
@@ -219,14 +224,27 @@ def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 180) -> s
     tail_window = text[-600:]
     if _QUIZ_OPTION_LINE_RE.search(tail_window) or tail_window.rstrip().endswith(("?", "？")):
         lines = [ln.strip() for ln in tail_window.splitlines() if ln.strip()]
-        picked: List[str] = []
-        total = 0
-        for ln in reversed(lines):
-            if total + len(ln) + 1 > max_chars and picked:
+        key_idx = -1
+        for idx in range(len(lines) - 1, -1, -1):
+            if re.search(r"[?？]|请选择|选哪个|想先|要不要|是否需要", lines[idx]):
+                key_idx = idx
                 break
-            picked.append(ln)
-            total += len(ln) + 1
-        summary = " | ".join(reversed(picked))
+        if key_idx >= 0:
+            key = " ".join(lines[key_idx:])[:120]
+            ctx = " ".join(lines[max(0, key_idx - 3):key_idx])
+            summary = f"待回应: {key}"
+            room = max_chars - len(summary) - 8
+            if ctx and room > 20:
+                summary += f" | 背景: {ctx[:room]}"
+        else:
+            picked: List[str] = []
+            total = 0
+            for ln in reversed(lines):
+                if total + len(ln) + 1 > max_chars and picked:
+                    break
+                picked.append(ln)
+                total += len(ln) + 1
+            summary = " | ".join(reversed(picked))
     else:
         flat = re.sub(r"\s+", " ", text).strip()
         if len(flat) <= max_chars:

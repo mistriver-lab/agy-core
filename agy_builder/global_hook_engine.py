@@ -1739,12 +1739,16 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 from .session_memory import SessionMemoryManager, resolve_memory_read_mode
                 cur_cid = payload.get("conversationId") or payload.get("conversation_id")
+                mgr = SessionMemoryManager(target_ws)
+                ho = mgr.load_latest_handover().get("handover", {})
+                mem_mode = resolve_memory_read_mode(ho)
+                if mem_mode == "tail_only":
+                    # 末轮接力优先：STATE.md 快照可能滞后于刷题/问答进度，压缩快照为末轮接力让出至少 360 字符预算
+                    alert_len = len(alert_block) + 1 if alert_block else 0
+                    briefing = briefing[: max(240, 980 - 360 - alert_len)] + "\n⚠️ STATE.md 待办可能滞后，以下「末轮接力」优先"
                 reserved_len = len(briefing) + (len(alert_block) + 1 if alert_block else 0)
                 mem_budget = max(0, 980 - reserved_len)
                 if mem_budget >= 120:
-                    mgr = SessionMemoryManager(target_ws)
-                    ho = mgr.load_latest_handover().get("handover", {})
-                    mem_mode = resolve_memory_read_mode(ho)
                     mem_block = mgr.format_session_start_injection(
                         current_cid=cur_cid,
                         max_chars=min(600, mem_budget),
