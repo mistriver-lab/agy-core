@@ -167,10 +167,19 @@ _THOUGHT_TAG_RE = re.compile(r"<thought>.*?</thought>", re.DOTALL | re.IGNORECAS
 _SYSTEM_TAG_RE = re.compile(r"<system[^>]*>.*?</system[^>]*>", re.DOTALL | re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_QUESTION_CUE_RE = re.compile(
+    r"(?:是不是|是否|有没有|没有这种|对不对|行不行|好不好|可不可以|哪个(?:更|省|好|优)|"
+    r"还有什么|为什么|怎么(?:回事|样|又|办)|什么情况|想问|请问|是吧|吗[？?]?$|么[？?]?$)"
+)
+_IMPERATIVE_ACTION_RE = re.compile(
+    r"(?:^|[。！!;；\s])(?:请帮我|帮我|请把|把|将|直接|需求变更[:：]?|修复|修改|实现|新增|重构|补齐|删掉|删除|迁移|拆分|升级|落地)"
+    r"[^?？]{0,24}(?:修复|修改|实现|新增|重构|补齐|删掉|删除|迁移|拆分|升级|落地|优化|改用|改为|加上|去掉|编写|创建|调整|解决|收口|更新|fix|add|implement|refactor|update|remove)",
+    re.IGNORECASE,
+)
 
 
 def _is_substantive_goal_prompt(prompt: str) -> bool:
-    """判断用户输入是否为实质性目标变更，过滤'继续/ok/好的/我选C'等短续聊与刷题选项指令。"""
+    """判断用户输入是否为实质性目标变更，过滤短续聊、刷题选项及纯疑问/探讨句。"""
     if not prompt or not isinstance(prompt, str):
         return False
     text = prompt.strip()
@@ -188,15 +197,18 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
         return False
     if _TRIVIAL_COMBO_RE.match(cleaned) or _QUIZ_CHOICE_RE.match(cleaned) or _TRIVIAL_EN_SHORT_RE.match(text):
         return False
+    is_interrogative = (
+        text.endswith(("?", "？"))
+        or cleaned.endswith(("吗", "么", "呢", "吧"))
+        or len(_QUESTION_CUE_RE.findall(cleaned)) >= 2
+    )
+    if is_interrogative and not _IMPERATIVE_ACTION_RE.search(cleaned):
+        return False
     if len(cleaned) <= 30 and not _TECH_ENTITY_RE.search(cleaned):
-        if cleaned.endswith(("吧", "吗", "呢", "么")) or any(
-            k in cleaned for k in ("是否", "是不是", "对不对", "想问", "怎么又")
-        ):
+        if any(k in cleaned for k in ("是否", "是不是", "对不对", "想问", "怎么又")):
             return False
     if len(cleaned) <= 20 and not _TECH_ENTITY_RE.search(cleaned):
         if any(pat in cleaned for pat in _TRIVIAL_CHAT_PATTERNS):
-            return False
-        if text.endswith(("?", "？")):
             return False
     return True
 
@@ -216,7 +228,10 @@ def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 180) -> s
             continue
         if s.startswith(("🎯 [现场复原", "💡 【反重力", "💡 [选模提示]", "⚠️ 【AGY-OS", "🧯 【AGY-OS")):
             continue
-        filtered_lines.append(s)
+        s = re.sub(r"^(?:>\s*)+", "", s)
+        s = re.sub(r"^#{1,6}\s+", "", s).strip()
+        if s:
+            filtered_lines.append(s)
     text = "\n".join(filtered_lines).strip()
     if not text:
         return ""
@@ -276,10 +291,14 @@ def resolve_memory_read_mode(
 
     anchors = handover.get("in_flight_anchors", {}) if isinstance(handover, dict) else {}
     mod_files = anchors.get("modified_files") or []
+    non_state_files = [
+        f for f in mod_files
+        if os.path.basename(str(f or "").replace("\\", "/").strip()).lower() != "state.md"
+    ]
     next_src = anchors.get("next_step_source", "")
-    if not mod_files and next_src == "assistant_tail":
+    if not non_state_files and next_src == "assistant_tail":
         return MEMORY_MODE_TAIL_ONLY
-    if prompt and (not _is_substantive_goal_prompt(prompt)) and not mod_files:
+    if prompt and (not _is_substantive_goal_prompt(prompt)) and not non_state_files:
         return MEMORY_MODE_TAIL_ONLY
     return MEMORY_MODE_STRUCTURED_HOT
 
@@ -875,6 +894,10 @@ class SessionMemoryManager:
         art_path = Path(artifact_dir) if artifact_dir else (self.brain_dir / eff_cid)
         self._collect_artifacts(art_path, anchors["artifacts"])
 
+        non_state_new_files = [
+            nf for nf in new_files
+            if os.path.basename(str(nf or "").replace("\\", "/").strip()).lower() != "state.md"
+        ]
         slot["cid"] = eff_cid
         slot["byte_offset"] = new_offset
         slot["updated_at"] = time.time()
@@ -883,51 +906,65 @@ class SessionMemoryManager:
             "captured": True,
             "byte_offset": new_offset,
             "cid": eff_cid,
-            "pure_chat_only": bool(not new_files and not substantive_prompts),
+            "has_file_mutations": bool(non_state_new_files),
+            "pure_chat_only": bool(not non_state_new_files and not substantive_prompts),
         }
 
     def format_handover_summary(self, max_chars: int = 1200) -> str:
-        """格式化 6 槽位结构化交接摘要，供跨模型接力与 preflight 使用。"""
+        """格式化 6 槽位结构化交接摘要：焦点与在途断点优先，紧凑预算下按槽分摊防截断。"""
         latest = self.load_latest_handover()
         ho = latest.get("handover", {})
         parts: List[str] = []
+        compact = max_chars <= 700
+
+        def _clip(text: str, limit: int) -> str:
+            s = str(text or "").strip()
+            return s if not compact or len(s) <= limit else s[: limit - 1].rstrip() + "…"
 
         if ho.get("evolution_goal"):
-            parts.append(f"🎯 焦点演进: {ho['evolution_goal']}")
+            parts.append(f"🎯 焦点演进: {_clip(ho['evolution_goal'], 90)}")
+
+        anchors = ho.get("in_flight_anchors", {})
+        if anchors.get("modified_files") or anchors.get("symbols") or anchors.get("next_step"):
+            files_str = ",".join(anchors.get("modified_files", [])[-4:])
+            syms_str = ",".join(anchors.get("symbols", [])[-4:])
+            next_str = _clip(anchors.get("next_step", ""), 110)
+            parts.append(f"📍 断点: files={files_str} symbols={syms_str} next={next_str}")
+
         if ho.get("decisions"):
+            dec_limit = 2 if compact else 3
             dec_strs = [
-                f"{d.get('summary', '')}(否决:{','.join(d.get('rejected', []))})"
-                if d.get("rejected")
-                else d.get("summary", "")
-                for d in ho["decisions"][-3:]
+                _clip(
+                    f"{d.get('summary', '')}(否决:{','.join(d.get('rejected', []))})"
+                    if d.get("rejected")
+                    else d.get("summary", ""),
+                    80,
+                )
+                for d in ho["decisions"][-dec_limit:]
             ]
             parts.append(f"🧭 关键决策: {'; '.join(dec_strs)}")
+
         active_cp = [
-            p["text"]
+            _clip(p["text"], 80)
             for p in ho.get("constraints_and_pitfalls", [])
             if p.get("status") == "active"
         ]
         if active_cp:
-            parts.append(f"⚠️ 约束/踩坑: {'; '.join(active_cp[-4:])}")
-        anchors = ho.get("in_flight_anchors", {})
-        if anchors.get("modified_files") or anchors.get("symbols") or anchors.get("next_step"):
-            parts.append(
-                f"📍 断点: files={','.join(anchors.get('modified_files', [])[-4:])} "
-                f"symbols={','.join(anchors.get('symbols', [])[-4:])} "
-                f"next={anchors.get('next_step', '')}"
-            )
+            cp_limit = 2 if compact else 4
+            parts.append(f"⚠️ 约束/踩坑: {'; '.join(active_cp[-cp_limit:])}")
+
         if anchors.get("artifacts"):
             parts.append(f"📄 工件: {','.join(anchors['artifacts'][-3:])}")
         if ho.get("verified_facts"):
             vf_strs = [
-                vf.get("fact", str(vf)) if isinstance(vf, dict) else str(vf)
+                _clip(vf.get("fact", str(vf)) if isinstance(vf, dict) else str(vf), 70)
                 for vf in ho["verified_facts"][-2:]
             ]
             parts.append(f"✅ 已验证: {'; '.join(vf_strs)}")
         if ho.get("pending_or_unverified"):
-            parts.append(f"⏳ 待验证: {'; '.join(ho['pending_or_unverified'][-2:])}")
+            parts.append(f"⏳ 待验证: {'; '.join(_clip(x, 60) for x in ho['pending_or_unverified'][-2:])}")
         if ho.get("user_preferences"):
-            parts.append(f"💡 偏好: {'; '.join(ho['user_preferences'][-3:])}")
+            parts.append(f"💡 偏好: {'; '.join(_clip(x, 50) for x in ho['user_preferences'][-3:])}")
 
         text = "\n".join(parts)
         return text[:max_chars]
@@ -982,10 +1019,6 @@ class SessionMemoryManager:
         """为 SessionStart Hook 生成按工作类型分治的高保真交接注入块与并行窗口提醒。"""
         ho = self.load_latest_handover().get("handover", {})
         eff_mode = mode or resolve_memory_read_mode(ho)
-        if eff_mode == MEMORY_MODE_TAIL_ONLY:
-            body = self.format_tail_only_summary(max_chars=min(400, max_chars - 80))
-        else:
-            body = self.format_handover_summary(max_chars=max(200, max_chars - 160))
         extra_lines: List[str] = []
 
         if self.sessions_dir.is_dir():
@@ -999,7 +1032,14 @@ class SessionMemoryManager:
                 extra_lines.append(f"🔀 并行活跃会话: {', '.join(others[:4])}")
 
         footer = "🔍 冷库反查: `python -m agy_builder.gatekeeper memory search <关键词>`"
-        segments = [s for s in (body, "\n".join(extra_lines)) if s]
+        extra_block = "\n".join(extra_lines)
+        overhead = len(footer) + 1 + (len(extra_block) + 1 if extra_block else 0)
+        body_budget = max(160, max_chars - overhead)
+        if eff_mode == MEMORY_MODE_TAIL_ONLY:
+            body = self.format_tail_only_summary(max_chars=min(400, body_budget))
+        else:
+            body = self.format_handover_summary(max_chars=body_budget)
+        segments = [s for s in (body, extra_block) if s]
         combined_body = "\n".join(segments)
 
         if not combined_body:

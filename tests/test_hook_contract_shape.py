@@ -149,3 +149,111 @@ def test_stop_sync_updates_state_md_auto_recent_block_idempotently(tmp_path: Pat
     assert "补齐冒烟测试收尾" in content2
     assert "c.py" in content2
     assert "完成转分包检查培训提取" not in content2
+
+
+def test_long_question_guard_and_pure_chat_no_dirty_state_md(tmp_path: Path, monkeypatch) -> None:
+    """长探讨问句（含 STATE.md）不覆写焦点，且无代码改动时 Stop Hook 不脏写 STATE.md。"""
+    import json
+    from agy_builder.global_hook_engine import handle_stop_memory_sync
+    from agy_builder.session_memory import _is_substantive_goal_prompt
+
+    long_q = "目前那个 STATE.md 运行是否完善了，这样是不是最好的、与直接复制对话 id 相比哪个省额度？"
+    assert _is_substantive_goal_prompt(long_q) is False
+    assert _is_substantive_goal_prompt("请帮我修复 session_memory.py 的长疑问句过滤") is True
+
+    state_file = tmp_path / "STATE.md"
+    initial_state = (
+        "# 🧭 STATE\n"
+        "- **最后活跃时间**：`2026-12-10 10:00:00`\n"
+        "<!-- AGY_AUTO_RECENT_START -->\n"
+        "## 🔄 最近会话自动同步 (Auto-Sync)\n"
+        "- **时间**: `2026-12-10 10:00:00` | **会话**: `11111111` | **最新焦点**: `旧核心焦点`\n"
+        "<!-- AGY_AUTO_RECENT_END -->\n"
+    )
+    state_file.write_text(initial_state, encoding="utf-8")
+
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "USER_INPUT", "content": long_q}, ensure_ascii=False)
+        + "\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "content": "已分析两种方案的额度差异。"}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("AGY_MEMORY_DISABLE_COLD_DB", "1")
+    res = handle_stop_memory_sync(
+        {
+            "workspacePath": str(tmp_path),
+            "conversationId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert res == {"decision": "allow"}
+    assert state_file.read_text(encoding="utf-8") == initial_state
+
+
+def test_session_start_reads_failed_regression_badge_below_heading(tmp_path: Path, monkeypatch) -> None:
+    """SessionStart 不应被门禁标题行提前 break，AGY:REGRESSION 为 FAILED 时必须输出 🔴 FAILED。"""
+    from agy_builder.global_hook_engine import handle_session_start
+
+    state_file = tmp_path / "STATE.md"
+    state_file.write_text(
+        "# 🧭 STATE\n"
+        "## 🎯 当前核心推进焦点\n"
+        "`测试门禁解析`\n"
+        "## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)\n"
+        "<!-- AGY:REGRESSION:START -->\n"
+        "> 🔴 **[VERIFIED FAILED]** `pytest -q` `1 failed`\n"
+        "<!-- AGY:REGRESSION:END -->\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGY_MEMORY_DISABLE_COLD_DB", "1")
+    out = handle_session_start({"workspacePath": str(tmp_path)})
+    step = out["injectSteps"][0]["systemMessage"]
+    text = step["systemMessage"] if isinstance(step, dict) else step
+    assert "🔴 FAILED" in text
+    assert "🟢 PASS" not in text
+
+
+def test_format_handover_summary_preserves_anchors_under_compact_budget(tmp_path: Path) -> None:
+    """decisions/pitfalls 较长时，format_handover_summary(max_chars=450) 仍保留 📍 断点。"""
+    import json
+    from agy_builder.session_memory import SessionMemoryManager
+
+    mgr = SessionMemoryManager(tmp_path)
+    ho_path = tmp_path / ".agents" / "memory" / "latest_handover.json"
+    ho_path.parent.mkdir(parents=True, exist_ok=True)
+    ho_path.write_text(
+        json.dumps(
+            {
+                "latest_cid": "12345678-0000-0000-0000-000000000000",
+                "revision": 1,
+                "updated_at": 1796873000.0,
+                "handover": {
+                    "evolution_goal": "优化跨对话记忆",
+                    "decisions": [
+                        {"summary": "决策一：" + "A" * 110},
+                        {"summary": "决策二：" + "B" * 110},
+                        {"summary": "决策三：" + "C" * 110},
+                    ],
+                    "constraints_and_pitfalls": [
+                        {"text": "约束一：" + "X" * 120, "status": "active"},
+                        {"text": "约束二：" + "Y" * 120, "status": "active"},
+                    ],
+                    "in_flight_anchors": {
+                        "modified_files": ["session_memory.py", "global_hook_engine.py"],
+                        "symbols": ["_is_substantive_goal_prompt"],
+                        "next_step": "跑回归单测并发布 hook-release",
+                    },
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    summary = mgr.format_handover_summary(max_chars=450)
+    assert len(summary) <= 450
+    assert "📍 断点:" in summary
+    assert "session_memory.py" in summary
+    assert "跑回归单测并发布 hook-release" in summary

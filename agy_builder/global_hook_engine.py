@@ -1780,17 +1780,27 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
             todos.append(inline_todo)
         todos_str = "; ".join(todos) if todos else "无待办"
 
-        # 提取门禁状态
+        # 提取门禁状态（优先读取 AGY:REGRESSION 真实徽章块，避免被无状态的章节标题行提前 break）
         gate_status = "🟢 PASS"
+        in_gate_section = False
         for line in lines:
-            if "门禁评级" in line or "最近一次自动化门禁状态" in line or "门禁:" in line:
+            if "最近一次自动化门禁状态" in line or "<!-- AGY:REGRESSION:START -->" in line:
+                in_gate_section = True
+            if "<!-- AGY:REGRESSION:END -->" in line:
+                in_gate_section = False
+            if in_gate_section or "门禁评级" in line or "门禁:" in line or "VERIFIED " in line:
                 if "🔴" in line or "MELTDOWN" in line:
-                    gate_status = "🔴 MELTDOWN"
-                elif "🟡" in line or "WARN" in line:
+                    gate_status = "🔴 MELTDOWN" if "MELTDOWN" in line else "🔴 FAILED"
+                    break
+                if "FAILED" in line and "VERIFIED" in line:
+                    gate_status = "🔴 FAILED"
+                    break
+                if "🟡" in line or "WARN" in line:
                     gate_status = "🟡 WARN"
-                elif "🟢" in line or "PASS" in line:
+                    break
+                if "🟢" in line or "VERIFIED PASS" in line or ("PASS" in line and ("门禁评级" in line or "门禁:" in line)):
                     gate_status = "🟢 PASS"
-                break
+                    break
 
         from .lean_gates import LeanProjectTriager
         triage_res = LeanProjectTriager().triage(f"{project_name} {focus}".strip())
@@ -1907,8 +1917,12 @@ def _sync_state_md_from_handover(target_ws: Path) -> bool:
         if not isinstance(data, dict):
             return False
 
+        from .session_memory import _is_substantive_goal_prompt
+
         handover = data.get("handover") if isinstance(data.get("handover"), dict) else {}
         raw_goal = str(handover.get("evolution_goal") or "").strip()
+        if raw_goal and not _is_substantive_goal_prompt(raw_goal):
+            raw_goal = ""
         goal = re.sub(r"\s+", " ", raw_goal).replace("`", "'").strip()
         if len(goal) > 80:
             goal = goal[:77].rstrip() + "..."
@@ -1918,7 +1932,9 @@ def _sync_state_md_from_handover(target_ws: Path) -> bool:
         basenames: List[str] = []
         for fp in raw_files:
             name = os.path.basename(str(fp or "").replace("\\", "/").strip())
-            if name and name not in basenames:
+            if not name or name.lower() == "state.md":
+                continue
+            if name not in basenames:
                 basenames.append(name)
             if len(basenames) >= 3:
                 break
@@ -2021,7 +2037,12 @@ def handle_stop_memory_sync(
     except Exception as err:
         logger.debug("Stop Hook 增量同步记忆异常 [%s]: %s", target_ws, err)
 
-    if not (isinstance(delta_res, dict) and delta_res.get("pure_chat_only")):
+    if (
+        isinstance(delta_res, dict)
+        and delta_res.get("captured") is True
+        and not delta_res.get("pure_chat_only")
+        and bool(delta_res.get("has_file_mutations"))
+    ):
         _sync_state_md_from_handover(target_ws)
 
     # SPEC-38 / BloatGuard 软提醒：超过 40 行预算时仅记录日志，不在 Stop Hook 中静默改写 STATE.md 以防制造意外 Git 脏状态
