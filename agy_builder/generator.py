@@ -201,23 +201,14 @@ class AntigravityProjectGenerator:
         files = []
         plugin_mod = _load_template_plugin(self.config.template_id)
         if plugin_mod is not None:
-            for attr_name in (
-                "generate_dashboard",
-                "generate_soul_mirror_dashboard",
-                "generate_grid_vision_dashboard",
-            ):
-                fn = getattr(plugin_mod, attr_name, None)
-                if callable(fn):
-                    safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", self.config.template_id).strip("_") or "template"
-                    if self.config.template_id == "wechat-soul-mirror":
-                        html_name = "soul_mirror_dashboard.html"
-                    elif self.config.template_id == "grid-vision-auditor":
-                        html_name = "grid_vision_dashboard.html"
-                    else:
-                        html_name = f"{safe_name}_dashboard.html"
-                    widget_path = self.root_path / "artifacts" / html_name
-                    files.append(self._write_file(widget_path, fn(self)))
-                    return files
+            fn = getattr(plugin_mod, "generate_dashboard", None)
+            if callable(fn):
+                safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", self.config.template_id).strip("_") or "template"
+                custom_name = getattr(plugin_mod, "DASHBOARD_FILENAME", None)
+                html_name = str(custom_name).strip() if isinstance(custom_name, str) and custom_name.strip() else f"{safe_name}_dashboard.html"
+                widget_path = self.root_path / "artifacts" / html_name
+                files.append(self._write_file(widget_path, fn(self)))
+                return files
 
         widget_path = self.root_path / "artifacts" / "project_dashboard.html"
         widget_html = f"""<!DOCTYPE html>
@@ -426,19 +417,22 @@ class AntigravityProjectGenerator:
         files = []
         rules_dir = self.root_path / ".agents" / "rules"
         extra_inlines = ""
-        soul_mirror_section = ""
-        if self.config.template_id == "wechat-soul-mirror":
-            extra_inlines = "\n@[zero-compression-mind](.agents/rules/zero-compression-mind.md)"
-            soul_mirror_section = """
+        plugin_extra_section = ""
+        plugin_mod = _load_template_plugin(self.config.template_id)
+        if plugin_mod is not None:
+            inlines_fn = getattr(plugin_mod, "get_extra_rule_inlines", None)
+            raw_inlines = inlines_fn(self) if callable(inlines_fn) else getattr(plugin_mod, "EXTRA_RULE_INLINES", None)
+            if isinstance(raw_inlines, (list, tuple)):
+                cleaned_inlines = [str(item).strip() for item in raw_inlines if str(item).strip()]
+                if cleaned_inlines:
+                    extra_inlines = "\n" + "\n".join(cleaned_inlines)
+            elif isinstance(raw_inlines, str) and raw_inlines.strip():
+                extra_inlines = "\n" + raw_inlines.strip()
 
-## 6. 个人心智镜像绝对零压缩宪章 (Zero-Compression Mind Principle)
-- **【核心红线】严禁有损压缩**: 本工程为个人全息心智镜像，任何阶段（摄取、思考、推理、生成、复盘）严禁对个人数字足迹与聊天记录进行有损截断、降维概括或摘要压缩。
-- **释放 200万 Token 原生全景上下文**: 依托 Gemini 3.8 / Pro 200W Token 超长上下文，保留所有秒级时间差、标点符号、错别字、犹豫停顿与撤回痕迹。
-- **免除常规 Token 熔断限制**: 个人心智剖析长文、FBI BAU 刑侦卷宗及苏格拉底对话享受全量交付特权，不受常规 300 字子代理回传上限约束。
-- **原始物证高保真**: 所有的心智轨迹和数据流均采用明文/高保真完整 JSON 保存，拒绝任何有损抽样。
-"""
-        else:
-            extra_inlines = ""
+            sec_fn = getattr(plugin_mod, "get_extra_gemini_sections", None)
+            raw_sec = sec_fn(self) if callable(sec_fn) else getattr(plugin_mod, "EXTRA_GEMINI_SECTIONS", "")
+            if isinstance(raw_sec, str) and raw_sec.strip():
+                plugin_extra_section = "\n\n" + raw_sec.strip() + "\n"
 
         # 主规则 GEMINI.md (采用 Antigravity 2.11+ @[label](path) 动态内联语法)
         gemini_md = f"""---
@@ -480,7 +474,7 @@ trigger: always_on
 ## 5. 项目自主生命周期与版本快照 (Project Lifecycle & Snapshots)
 - **自然语言闭环**: 本工程已原生内置本地 `manage.py`、`项目管理.bat` 与 `project-lifecycle` 专属技能。当用户用自然语言提出【创建快照】、【回退上个版本】、【查看快照列表】、【健康体检】或【项目自升级】时，智能体必须优先通过调用本地 `manage.py` 自动化闭环执行，并向用户展示快照 ID 与回退状态。
 - **回退安全救援机制**: 任何回退操作均自动生成救援快照（Auto Safety Rescue Snapshot），确保回退过程随时可逆、绝对防灾。
-- **升级双快照机制**: 执行项目自升级时，必须在升级前生成 pre-upgrade 快照，在升级成功后生成 post-upgrade 里程碑快照。{soul_mirror_section}
+- **升级双快照机制**: 执行项目自升级时，必须在升级前生成 pre-upgrade 快照，在升级成功后生成 post-upgrade 里程碑快照。{plugin_extra_section}
 
 ## 6. 反重力客户端会话断点续存与现场复原铁律 (Session Continuity Gate)
 - **首轮自愈快照**：每次开启新会话或换窗后的第一轮对话，智能体必须静默读取项目根目录 `STATE.md`；
@@ -574,9 +568,13 @@ description: 针对 Gemini 3.8 / 3.7 及多模态大模型的自适应感知与�
                 if not rule_file.exists():
                     files.append(self._write_file(rule_file, AVAILABLE_RULES[r_id].content))
 
-        if self.config.template_id == "wechat-soul-mirror":
-            zero_rule = AVAILABLE_RULES["zero-compression-mind"].content
-            files.append(self._write_file(rules_dir / "zero-compression-mind.md", zero_rule))
+        if plugin_mod is not None:
+            extra_files_fn = getattr(plugin_mod, "get_extra_rule_files", None)
+            extra_rule_files = extra_files_fn(self) if callable(extra_files_fn) else {}
+            if isinstance(extra_rule_files, dict):
+                for rel_name, rule_content in extra_rule_files.items():
+                    if rel_name and isinstance(rule_content, str):
+                        files.append(self._write_file(rules_dir / str(rel_name), rule_content))
         return files
 
     def _generate_skills(self) -> List[str]:
@@ -1256,15 +1254,9 @@ if __name__ == "__main__":
             files.append(self._write_file(self.root_path / "src" / "plugin.py", plugin_entry))
 
         elif (plugin_mod := _load_template_plugin(tid)) is not None:
-            for attr_name in (
-                "generate_sources",
-                "generate_soul_mirror_sources",
-                "generate_grid_vision_sources",
-            ):
-                fn = getattr(plugin_mod, attr_name, None)
-                if callable(fn):
-                    files.extend(fn(self))
-                    break
+            fn = getattr(plugin_mod, "generate_sources", None)
+            if callable(fn):
+                files.extend(fn(self))
 
         else:
             # 通用 Agent 示例

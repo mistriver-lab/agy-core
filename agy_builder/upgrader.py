@@ -282,13 +282,13 @@ trigger: always_on
                     gf.write(lifecycle_rule_sec)
 
             # 9.1 补齐五阶研发自动化与原生子代理集群协同规范 (Swarm & 5-Stage Archaeology)
-            is_soul_mirror = "soul-mirror" in self.project_path.name.lower() or "心智" in self.project_path.name or "soul_mirror" in str(self.project_path).lower()
+            detected_template_id = ""
+            is_zero_compression = False
             manifest_p = agents_dir / "template_manifest.json"
             if manifest_p.exists():
                 try:
                     m_data = json.loads(manifest_p.read_text(encoding="utf-8"))
-                    if m_data.get("template_id") == "wechat-soul-mirror":
-                        is_soul_mirror = True
+                    detected_template_id = str(m_data.get("template_id") or "").strip()
                 except (json.JSONDecodeError, OSError) as e:
                     logger.debug("读取 template_manifest 失败 [%s]: %s", manifest_p, e)
 
@@ -324,22 +324,21 @@ trigger: always_on
 - **终端与工具自愈优先**：充分利用 3.8 在 Terminal-Bench 90.8% 的高准确率，执行环境依赖安装与集成测试时减少冗余繁琐单步防御，实现端到端自主闭环。
 """)
 
-            from .templates_registry import AVAILABLE_RULES
-            # 零压缩 vs Token Guard 分流
-            if is_soul_mirror:
-                if "个人心智镜像绝对零压缩宪章" not in g_text:
-                    sections_to_add.append("""
-## 6. 个人心智镜像绝对零压缩宪章 (Zero-Compression Mind Principle)
-- **【核心红线】严禁有损压缩**: 本工程为个人全息心智镜像，任何阶段（摄取、思考、推理、生成、复盘）严禁对个人数字足迹与聊天记录进行有损截断、降维概括或摘要压缩。
-- **释放 200万 Token 原生全景上下文**: 依托 Gemini 3.8 / Pro 200W Token 超长上下文，保留所有秒级时间差、标点符号、错别字、犹豫停顿与撤回痕迹。
-- **免除常规 Token 熔断限制**: 个人心智剖析长文、FBI BAU 刑侦卷宗及苏格拉底对话享受全量交付特权，不受常规 300 字子代理回传上限约束。
-- **原始物证高保真**: 所有的心智轨迹和数据流均采用明文/高保真完整 JSON 保存，拒绝任何有损抽样。
-""")
-                zero_file = rules_dir / "zero-compression-mind.md"
-                if not zero_file.exists():
-                    zero_file.write_text(AVAILABLE_RULES["zero-compression-mind"].content, encoding="utf-8")
-                if "@.agents/rules/zero-compression-mind.md" not in g_text:
-                    sections_to_add.append("\n@.agents/rules/zero-compression-mind.md\n")
+            # 若工程绑定了通过 entry_points 注册的模板插件，则调用插件可选升级规则钩子
+            if detected_template_id:
+                try:
+                    from .generator import _load_template_plugin
+                    plugin_mod = _load_template_plugin(detected_template_id)
+                    upgrade_hook = getattr(plugin_mod, "apply_upgrade_rules", None) if plugin_mod is not None else None
+                    if callable(upgrade_hook):
+                        hook_res = upgrade_hook(self.project_path, rules_dir, g_text)
+                        if isinstance(hook_res, dict):
+                            for extra_sec in hook_res.get("sections_to_add", []) or []:
+                                if isinstance(extra_sec, str) and extra_sec.strip():
+                                    sections_to_add.append(extra_sec)
+                            is_zero_compression = bool(hook_res.get("is_zero_compression", False))
+                except Exception as e:
+                    logger.debug("调用模板插件升级规则钩子失败 [%s]: %s", detected_template_id, e)
 
             if sections_to_add:
                 with open(gemini_md_path, "a", encoding="utf-8") as gf:
@@ -406,6 +405,7 @@ trigger: always_on
             "added_subagents": added_subs,
             "migrated_workflows": migrated_wfs,
             "patched_rules_count": len(patched_rules),
+            "is_zero_compression": is_zero_compression,
             "upgraded_at": time.strftime("%Y-%m-%d %H:%M:%S")
         }
 
@@ -664,7 +664,7 @@ trigger: always_on
         """
         一键全域同步升级桌面上所有已有反重力工程：
         1. 自动发现所有反重力工程（包含 .agents、GEMINI.md 或 .gemini）
-        2. 针对个人心智镜像 (wechat-soul-mirror) 注入绝对零压缩守护宪章与全景 200W 上下文特权
+        2. 若工程绑定了外部模板插件，自动调用插件的可选规则升级钩子（如零压缩等扩展能力）
         3. 针对通用工程注入五阶全流程演进考古、原生子代理集群 (Swarm)、3.8 终端自愈闭环、事务性升级防御与 Token Guard
         4. 补齐 manage.py、项目管理.bat、project-lifecycle 技能与 6 大专职子代理配置文件
         5. 每个工程升级前创建 pre-upgrade 快照，升级后创建 post-upgrade 里程碑快照
@@ -710,7 +710,7 @@ trigger: always_on
                     "post_snapshot": res.get("post_snapshot_id"),
                     "added_subagents": res.get("added_subagents", []),
                     "added_skills": res.get("added_skills", []),
-                    "is_zero_compression": "soul-mirror" in item.name.lower() or "心智" in item.name
+                    "is_zero_compression": bool(res.get("is_zero_compression", False))
                 })
             except Exception as e:
                 failed.append({

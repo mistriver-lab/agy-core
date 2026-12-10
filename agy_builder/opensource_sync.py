@@ -285,6 +285,16 @@ agy-gatekeeper fork-inspect main fork_remote/main   # 看懂别人 Fork 分支�
 
 ---
 
+### ✨ What's New in v0.3.0（核心能力更新）
+
+- **依赖反转与 `entry_points` 插件注入**：底座通过标准 `importlib.metadata.entry_points` 解耦私有扩展，支持外部包零侵入注册 CLI 子命令（`agy_core.plugins`）与工程模板（`agy_core.templates`）。
+- **四档上下文预算矩阵与 Hook 并发加固**：[context_budget.py](agy_builder/context_budget.py) 新增 `200k`/`1m` 窗口 × `heavy_coding`/`general_qa` 四档动态黄红线与中英分密度 Token 估算；[global_hook_engine.py](agy_builder/global_hook_engine.py) 增加跨进程文件锁合并去重状态（`_merge_and_save_budget_warn_state`）、缓存超时冷重启与长窗切模预警。
+- **三档记忆路由与决策 TTL 淘汰**：[session_memory.py](agy_builder/session_memory.py) 支持按交互特征自动分流 `tail_only` / `structured_hot` / `deep_cold_recall`（关键词直查 SQLite 冷库），并对历史决策执行版本 TTL 淘汰（`DECISION_MAX_AGE_REVISIONS=50`、`MAX_ACTIVE_DECISIONS=8`，支持 `pinned=True` 永久豁免）。
+- **双槽位外脑分流提醒**：结合 [harness_router.py](agy_builder/harness_router.py) 首轮高读低写识别（`web_offload`）与 `PostInvocation` 中途探索膨胀检测，在不中断主线的前提下温和提醒将跨文件排查卸载至只读外脑。
+- **自身防护与 `.pth` 路径动态解析**：[fleet_patrol.py](agy_builder/fleet_patrol.py) 与 [upgrader.py](agy_builder/upgrader.py) 默认排除 `agy-core` 自身；[snapshot_manager.py](agy_builder/snapshot_manager.py) 自动按当前运行态包路径向工程 `.venv` 写入 ASCII-Safe `agy_substrate.pth`。
+
+---
+
 ### 6 大核心精髓（打开源码看门道）
 
 仓库里包含 **130+ 套跨平台自动化测试**，全部精髓浓缩在下面 6 块能力里：
@@ -343,10 +353,21 @@ agy-core/
   pip install -e ".[dev]"
   pytest -m "not slow and not real_bus" -q
   ```
-- **想接入客户端全局 Hook**：
+- **接入全局 Hook 与原子发布（`hook-release`）**：
   ```bash
   python -m agy_builder.gatekeeper setup --install-hooks   # 自动备份原有 hooks.json 为 .bak
-  python -m agy_builder.gatekeeper hook-release            # 跑通 Hook 门禁并原子发布快照
+  python -m agy_builder.gatekeeper hook-release            # 全量 py_compile + 导入冒烟 + Hook 单测门禁，通过后原子发布至 runtime/releases/
+  python -m agy_builder.gatekeeper hook-status             # 检查全局 hooks.json 挂载与配置漂移状态
+  ```
+  `hook-release` 会在跨进程锁（`.release.lock`）保护下先校验编译、子进程导入与 6 组 Hook 门禁测试，全部通过后才原子切换 `runtime/releases/current.txt` 并同步垫片，任一环节失败均自动中止且不污染线上运行态。
+- **扩展外部插件与模板（PEP 621 `entry_points` 注入）**：
+  在外部插件包的 `pyproject.toml` 中声明入口点并 `pip install -e .`，AGY Core 即可自动发现加载：
+  ```toml
+  [project.entry-points."agy_core.plugins"]
+  my_cli = "my_pkg.cli_plugin"          # 模块需暴露 register_subparsers(subparsers) 与 dispatch(action, args, gk, ...)
+
+  [project.entry-points."agy_core.templates"]
+  my-template = "my_pkg.template_mod"   # 按 template_id 动态加载，与 agy-core 零源码耦合
   ```
 - **被 Hook 拦住了怎么办？（安全逃生口）**：
   - 如果是 Hook 升级后误拦：执行 `python -m agy_builder.gatekeeper hook-rollback` 一秒回退到上一版稳定快照；
@@ -420,6 +441,14 @@ Global Hooks     : skipped
    - **Before**: Manually reading 1,000-line diffs and accidentally importing someone else's local paths.
    - **After**: `fork-inspect` prints exact AST symbol additions (`+BaseRule.fast_guard`) and warns on any hardcoded user paths.
 
+### What's New in v0.3.0
+
+- **Entry-Point Plugin Injection (`agy_core.plugins` / `agy_core.templates`)**: Register external Gatekeeper CLI commands (`register_subparsers` / `dispatch`) and custom project templates cleanly via standard `importlib.metadata.entry_points`.
+- **4-Profile Context Budget Matrix & Locked Hook State**: Adaptive `200k`/`1m` × `heavy_coding`/`general_qa` thresholds with language-aware token estimation ([context_budget.py](agy_builder/context_budget.py)), cross-process locked state merging (`_merge_and_save_budget_warn_state`), idle cache-expiry alerts, and mid-session model-switch warnings.
+- **3-Tier Memory Routing & Decision TTL Eviction**: Automatic routing across `tail_only`, `structured_hot`, and `deep_cold_recall` ([session_memory.py](agy_builder/session_memory.py)) plus revision-based decision TTL eviction (`DECISION_MAX_AGE_REVISIONS=50`, `MAX_ACTIVE_DECISIONS=8`, `pinned=True` exempt).
+- **Dual-Slot Web-Offload Advisories**: First-turn (`web_offload` in [harness_router.py](agy_builder/harness_router.py)) and mid-session read-heavy offload hints without blocking execution.
+- **Core Self-Exclusion & Dynamic `.pth` Injection**: Excludes `agy-core` from fleet patrol/upgrade mutations and dynamically writes ASCII-safe `agy_substrate.pth` paths into project virtual environments.
+
 ### 6 Core Pillars
 
 1. **5-Stage Fail-Open Lifecycle Hooks** ([global_hook_engine.py](agy_builder/global_hook_engine.py), [agy_hook_shim.py](agy_builder/agy_hook_shim.py)): `SessionStart`, `PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop` hooks loaded from atomic release snapshots.
@@ -429,7 +458,7 @@ Global Hooks     : skipped
 5. **Model Calibration & Trajectory Evaluation** ([model_calibration_gate.py](agy_builder/model_calibration_gate.py), [trajectory_evaluator.py](agy_builder/trajectory_evaluator.py)): Right-sizes model/thinking tiers and validates tool-call trajectories.
 6. **Fork Scout & Clean Open-Source Sync** ([fork_scout.py](agy_builder/fork_scout.py), [opensource_sync.py](agy_builder/opensource_sync.py)): Inspects fork branches via AST diff + `git worktree` sandboxes so community improvements can be safely extracted.
 
-### Contributor Setup, Escape Hatch & License
+### Contributor Setup, Hook Release, Plugins & License
 
 ```bash
 git clone https://github.com/mistriver-lab/agy-core.git
@@ -438,6 +467,13 @@ pip install -e ".[dev]"
 pytest -m "not slow and not real_bus" -q
 ```
 
+- **Atomic Hook Release**:
+  ```bash
+  python -m agy_builder.gatekeeper setup --install-hooks
+  python -m agy_builder.gatekeeper hook-release   # py_compile + import smoke + hook gate tests -> atomic runtime/releases/ publish
+  python -m agy_builder.gatekeeper hook-status
+  ```
+- **Plugin Injection (`pyproject.toml`)**: Expose CLI modules under `[project.entry-points."agy_core.plugins"]` (`register_subparsers` + `dispatch`) and custom project templates under `[project.entry-points."agy_core.templates"]`.
 - **Escape Hatch (If a hook blocks you unexpectedly)**:
   - Roll back the global hook release in one second: `python -m agy_builder.gatekeeper hook-rollback`
   - Inspect hook shim diagnostics: `~/.gemini/antigravity/logs/hook_failures.log`

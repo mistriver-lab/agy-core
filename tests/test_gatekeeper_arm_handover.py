@@ -103,7 +103,10 @@ class GatekeeperArmHandoverTest(unittest.TestCase):
         self.assertTrue(pth_file.exists())
         content = pth_file.read_text(encoding="ascii")
         self.assertIn("import sys;", content)
-        self.assertIn(r"\u9879\u76ee\u6784\u5efa\u5668", content)
+        import agy_builder
+        expected_root = str(Path(agy_builder.__file__).resolve().parent.parent).replace("\\", "/")
+        expected_escaped = expected_root.encode("ascii", "backslashreplace").decode("ascii")
+        self.assertIn(expected_escaped, content)
 
 if __name__ == "__main__":
     unittest.main()

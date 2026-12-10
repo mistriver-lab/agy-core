@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-core"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cross-platform runtime guardrails, lifecycle hooks, file locks, snapshots, and enclave bus substrate for agentic coding workflows."
 readme = "README.md"
 license = { file = "LICENSE" }
