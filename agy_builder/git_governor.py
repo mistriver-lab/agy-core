@@ -49,7 +49,7 @@ def detect_sensitive_paths(paths: List[str]) -> List[str]:
         name = Path(norm).name.lower()
         if name.endswith((".example", ".sample", ".template")):
             continue
-        if name in SECRET_FILE_NAMES or name.endswith(SECRET_EXTENSIONS):
+        if name in SECRET_FILE_NAMES or name.startswith(".env.") or name.endswith(SECRET_EXTENSIONS):
             hits.append(norm)
     return sorted(set(hits))
 
@@ -148,12 +148,17 @@ def create_checkpoint_commit(
         return {"committed": False, "skipped": True, "reason": "not_a_git_repo"}
     if health["is_clean"]:
         return {"committed": False, "skipped": True, "reason": "working_tree_clean", "branch": health["branch"]}
-    s_rc, s_out, _ = _run_git(["-c", "core.quotepath=false", "status", "--porcelain"], target)
-    if s_rc == 0:
-        cands = [ln[3:].split(" -> ", 1)[-1].strip() for ln in s_out.splitlines() if len(ln) >= 4]
-        hits = detect_sensitive_paths(cands)
-        if hits:
-            return {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
+    s_rc, s_out, s_err = _run_git(["-c", "core.quotepath=false", "status", "--porcelain", "-uall"], target, timeout=5.0)
+    if s_rc != 0:
+        return {"committed": False, "blocked": True, "reason": "status_check_failed", "error": (s_err or s_out).strip()}
+    cands = [
+        ln[3:].split(" -> ", 1)[-1].strip()
+        for ln in s_out.splitlines()
+        if len(ln) >= 4 and ln[:2] not in ("D ", " D", "DD")
+    ]
+    hits = detect_sensitive_paths(cands)
+    if hits:
+        return {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
     if stage_all:
         a_rc, a_out, a_err = _run_git(["add", "-A"], target, timeout=5.0)
         if a_rc != 0:

@@ -462,19 +462,52 @@ class IncrementalCheckpointer:
                     try:
                         cur = conn.cursor()
                         for r in rows:
-                            cur.execute("""INSERT OR REPLACE INTO observations
-                                (obs_id,workspace,track_id,cid,kind,title,summary,content,search_tokens,files_json,metadata_json,timestamp,created_at)
-                                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?);""", r)
-                            if self._fts5_enabled:
-                                cur.execute("DELETE FROM observations_fts WHERE obs_id = ?;", (r[0],))
-                                cur.execute("""INSERT INTO observations_fts
-                                    (obs_id,workspace,track_id,kind,title,summary,content,search_tokens)
-                                    VALUES (?,?,?,?,?,?,?,?);""", (r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8]))
+                            cur.execute(
+                                "SELECT rowid, cid, content, files_json, metadata_json FROM observations WHERE obs_id = ?;",
+                                (r[0],),
+                            )
+                            ex = cur.fetchone()
+                            if ex is not None:
+                                ex_rowid, ex_cid, ex_content, ex_files, ex_meta = ex
+                                if (ex_cid, ex_content, ex_files, ex_meta) == (r[3], r[7], r[9], r[10]):
+                                    continue
+                                cur.execute(
+                                    "UPDATE observations SET cid=?, content=?, search_tokens=?, files_json=?, metadata_json=? WHERE obs_id = ?;",
+                                    (r[3], r[7], r[8], r[9], r[10], r[0]),
+                                )
+                                target_rowid = ex_rowid
+                                if self._fts5_enabled:
+                                    cur.execute("DELETE FROM observations_fts WHERE rowid = ?;", (target_rowid,))
+                                    if cur.rowcount == 0:
+                                        cur.execute("DELETE FROM observations_fts WHERE obs_id = ?;", (r[0],))
+                                    cur.execute(
+                                        """INSERT INTO observations_fts
+                                        (rowid,obs_id,workspace,track_id,kind,title,summary,content,search_tokens)
+                                        VALUES (?,?,?,?,?,?,?,?,?);""",
+                                        (target_rowid, r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8]),
+                                    )
+                            else:
+                                cur.execute(
+                                    """INSERT INTO observations
+                                    (obs_id,workspace,track_id,cid,kind,title,summary,content,search_tokens,files_json,metadata_json,timestamp,created_at)
+                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?);""",
+                                    r,
+                                )
+                                if self._fts5_enabled:
+                                    cur.execute(
+                                        """INSERT INTO observations_fts
+                                        (rowid,obs_id,workspace,track_id,kind,title,summary,content,search_tokens)
+                                        VALUES (?,?,?,?,?,?,?,?,?);""",
+                                        (cur.lastrowid, r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8]),
+                                    )
                         conn.execute("COMMIT;")
                         return written
                     except Exception:
                         if conn.in_transaction:
-                            conn.execute("ROLLBACK;")
+                            try:
+                                conn.execute("ROLLBACK;")
+                            except sqlite3.Error as rb_exc:
+                                logger.debug("回滚 observations 事务异常: %s", rb_exc)
                         raise
             except sqlite3.OperationalError as e:
                 if self._is_retryable_lock_error(e) and attempt < 4:
@@ -534,14 +567,14 @@ class IncrementalCheckpointer:
             with closing(self._open_conn()) as conn, conn:
                 cur = conn.cursor()
                 if anchor_obs_id:
-                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE obs_id = ?;", (anchor_obs_id,))
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp,rowid FROM observations WHERE obs_id = ?;", (anchor_obs_id,))
                     anc = cur.fetchone()
                     if not anc:
                         return []
-                    ws, trk, ats = anc[1], anc[2], anc[8]
-                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND timestamp < ? ORDER BY timestamp DESC LIMIT ?;", (ws, trk, ats, max(0, int(before))))
+                    ws, trk, ats, arid = anc[1], anc[2], anc[8], anc[9]
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND (timestamp < ? OR (timestamp = ? AND rowid < ?)) ORDER BY timestamp DESC, rowid DESC LIMIT ?;", (ws, trk, ats, ats, arid, max(0, int(before))))
                     pre = list(reversed(cur.fetchall()))
-                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND timestamp > ? ORDER BY timestamp ASC LIMIT ?;", (ws, trk, ats, max(0, int(after))))
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND (timestamp > ? OR (timestamp = ? AND rowid > ?)) ORDER BY timestamp ASC, rowid ASC LIMIT ?;", (ws, trk, ats, ats, arid, max(0, int(after))))
                     post = cur.fetchall()
                     seq = pre + [anc] + post
                     return [{"obs_id": r[0], "workspace": r[1], "track_id": r[2], "cid": r[3][:8], "kind": r[4], "title": r[5], "summary": r[6][:140], "created_at": r[7], "timestamp": r[8], "is_anchor": r[0] == anchor_obs_id} for r in seq]

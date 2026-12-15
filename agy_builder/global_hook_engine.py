@@ -1762,8 +1762,9 @@ _CONTROLLED_SUBSTRATE_CLI_RE = re.compile(
     r"(?:hook-release|hook-install|hook-status|sync-template|sync-blank-template)\b"
 )
 _CONTROLLED_BRIDGE_CLI_RE = re.compile(
-    r"^python(?:3)?\s+[\"']?[^\s\"']*(?:desktop[/\\]agy-os[/\\]main\.py|\.gemini[/\\]config[/\\]skills[/\\]agy-os[/\\]scripts[/\\]agy_bridge\.py)[\"']?\s+"
-    r"(?:emit|dashboard|spawn|feedback|sentinel)\b",
+    r"^(?:&\s+)?(?:[\"']?[^\s\"']*python(?:3(?:\.\d+)?)?(?:\.exe)?[\"']?|py(?:\s+-3(?:\.\d+)?)?)\s+(?:-[uBEs]\s+)*"
+    r"[\"']?[^\s\"']*(?:desktop[/\\]agy-os[/\\]main\.py|\.gemini[/\\]config[/\\]skills[/\\]agy-os[/\\]scripts[/\\]agy_bridge\.py)[\"']?\s+"
+    r"(?:emit|dashboard|spawn|scan|bus|feedback|overview|poll|contracts|list-feedback|sentinel|watch|tokens|token-meter)\b",
     re.IGNORECASE,
 )
 _SUBSTRATE_CMD_MUTATION_TOKENS = (
@@ -1845,9 +1846,40 @@ def is_protected_substrate_path(raw_path: str) -> bool:
     return any(_path_is_under(c, r) for c in candidates for r in roots)
 
 
+def _strip_quoted_segments(cmd: str) -> Optional[str]:
+    """剥离单/双引号内的字面文本以检测引号外链式符/重定向符；引号未闭合或双引号内含命令替换返回 None。"""
+    out: List[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote is None:
+            if ch in ("'", '"'):
+                quote = ch
+                out.append(" ")
+            else:
+                out.append(ch)
+        else:
+            if quote == '"' and ch == "\\" and i + 1 < n and cmd[i + 1] == '"':
+                return None
+            if quote == '"' and (ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "(")):
+                return None
+            if ch == quote:
+                quote = None
+        i += 1
+    if quote is not None:
+        return None
+    return "".join(out)
+
+
 def _is_controlled_substrate_cli(cmd: str) -> bool:
     s = cmd.strip()
-    if any(op in s for op in (";", "&&", "||", "|", ">", "`")) or "$(" in s:
+    unquoted = _strip_quoted_segments(s)
+    if unquoted is None:
+        return False
+    check_unq = re.sub(r"^\s*&\s+", "", unquoted)
+    if any(op in check_unq for op in (";", "&", "|", ">", "<", "`", "\n", "\r")) or "$(" in check_unq:
         return False
     return bool(_CONTROLLED_SUBSTRATE_CLI_RE.match(s) or _CONTROLLED_BRIDGE_CLI_RE.match(s))
 
@@ -1883,10 +1915,11 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
     针对工具调用实施分级风险门禁。高危破坏性指令、宽泛外部克隆及 >=800 字符巨型内联脚本返回 decision: "deny"，
     常规读写、测试与轻量诊断脚本 (<800 字符) 100% 零打断自动放行。
     """
-    tool_call = payload.get("toolCall", {})
-    name = tool_call.get("name") or payload.get("toolName", "")
-    args = tool_call.get("args") or payload.get("toolArgs", {})
-    cmd = args.get("CommandLine", "").strip()
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    name = str(tool_call.get("name") or payload.get("toolName") or "")
+    raw_args = tool_call.get("args") if tool_call.get("args") is not None else payload.get("toolArgs")
+    args = raw_args if isinstance(raw_args, dict) else {}
+    cmd = str(args.get("CommandLine") or "").strip()
     cmd_lower = cmd.lower()
 
     # 1. 物理危险指令硬拦截（纯只读 git grep/log/show 检索字面关键词豁免，防安全审计检索误杀）
@@ -2248,13 +2281,22 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     alert_block = "\n".join(alert_lines)
     mem_block = ""
-    if target_ws is not None and not _is_disallowed_memory_workspace(target_ws):
-        mem_dir = target_ws / ".agents" / "memory"
+    mem_ws = target_ws
+    if mem_ws is None:
+        for ws in workspace_paths:
+            if not ws or not str(ws).strip():
+                continue
+            cand_ws = Path(str(ws)).resolve()
+            if cand_ws.is_dir() and not _is_disallowed_memory_workspace(cand_ws):
+                mem_ws = cand_ws
+                break
+    if mem_ws is not None and not _is_disallowed_memory_workspace(mem_ws):
+        mem_dir = mem_ws / ".agents" / "memory"
         if (mem_dir / "latest_handover.json").is_file() or (mem_dir / "sessions").is_dir():
             try:
                 from .session_memory import SessionMemoryManager, resolve_memory_read_mode
                 cur_cid = payload.get("conversationId") or payload.get("conversation_id")
-                mgr = SessionMemoryManager(target_ws)
+                mgr = SessionMemoryManager(mem_ws)
                 ho = mgr.load_latest_handover().get("handover", {})
                 mem_mode = resolve_memory_read_mode(ho)
                 if mem_mode == "tail_only":

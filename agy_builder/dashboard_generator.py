@@ -39,7 +39,7 @@ def categorize_app(app_name: str) -> str:
         return "小说创作"
     if "opencut" in name_lower or "剪辑" in app_name or "视频" in app_name:
         return "音视频前端"
-    if "配网" in app_name or "基建" in app_name or "工程" in app_name:
+    if "配网" in app_name or "电网" in app_name or "基建" in app_name or "工程" in app_name:
         return "电力工程"
     return "业务矩阵"
 
@@ -161,15 +161,29 @@ def scan_fleet(desktop_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
 def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
     """生成完全自包含的单文件交互式 HTML 仪表盘。"""
     total_apps = len(apps)
-    pass_apps = sum(1 for a in apps if a["status"] == "PASS")
+    pass_apps = sum(1 for a in apps if a.get("status") == "PASS")
+    fail_apps = sum(1 for a in apps if a.get("status") == "FAIL")
+    warn_apps = sum(1 for a in apps if a.get("status") == "WARN")
     total_py = sum(a["py_count"] for a in apps)
     total_web = sum(a["web_count"] for a in apps)
     is_fast = fast_json.is_accelerated()
 
+    pass_rate = round((pass_apps / total_apps) * 100.0, 1) if total_apps else 100.0
+    pass_rate_str = f"{int(pass_rate)}%" if pass_rate == int(pass_rate) else f"{pass_rate}%"
+    if fail_apps > 0:
+        header_badge_cls, header_badge_text = "badge-fail", f"🔴 存在 {fail_apps} 项门禁/崩溃告警"
+        kpi_color, kpi_sub = "var(--danger-color)", f"{pass_rate_str} 通过"
+    elif warn_apps > 0:
+        header_badge_cls, header_badge_text = "badge-warn", f"🟡 存在 {warn_apps} 项预警"
+        kpi_color, kpi_sub = "var(--warn-color)", f"{pass_rate_str} 通过"
+    else:
+        header_badge_cls, header_badge_text = "badge-pass", "🟢 全域 100% 满绿巡航"
+        kpi_color, kpi_sub = "var(--pass-color)", "100% 满绿"
+
     now_str = time.strftime("%Y-%m-%d %H:%M:%S")
 
-    # 预先生成 JSON 数据并内嵌
-    apps_json = fast_json.dumps(apps, indent=2)
+    # 预先生成 JSON 数据并内嵌（转义 < > 防止 </script> 截断与 XSS）
+    apps_json = fast_json.dumps(apps, indent=2).replace("<", "\\u003c").replace(">", "\\u003e")
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -350,6 +364,11 @@ def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
             color: var(--warn-color);
             border: 1px solid rgba(245, 158, 11, 0.3);
         }}
+        .badge-fail {{
+            background: rgba(239, 68, 68, 0.15);
+            color: var(--danger-color);
+            border: 1px solid rgba(239, 68, 68, 0.35);
+        }}
         .badge-category {{
             background: rgba(56, 189, 248, 0.1);
             color: var(--accent);
@@ -390,7 +409,7 @@ def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
     <div class="header">
         <div class="header-title">
             <h1>🛸 AGY-OS 全域矩阵健康度与门禁看板</h1>
-            <span class="badge badge-pass">🟢 全域 100% 满绿巡航</span>
+            <span class="badge {header_badge_cls}">{header_badge_text}</span>
         </div>
         <div class="header-meta">
             <span>生成时间: {now_str}</span> | <span>单文件零依赖自包含</span>
@@ -404,7 +423,7 @@ def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
         </div>
         <div class="kpi-card">
             <div class="kpi-label">门禁合规满绿率</div>
-            <div class="kpi-val" style="color: var(--pass-color);">{pass_apps} / {total_apps} <span>100% 满绿</span></div>
+            <div class="kpi-val" style="color: {kpi_color};">{pass_apps} / {total_apps} <span>{kpi_sub}</span></div>
         </div>
         <div class="kpi-card">
             <div class="kpi-label">底层透明加速状态</div>
@@ -425,6 +444,8 @@ def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
             <button class="filter-btn" onclick="setCategory('中枢母港')">中枢母港</button>
             <button class="filter-btn" onclick="setCategory('短剧影视')">短剧影视</button>
             <button class="filter-btn" onclick="setCategory('小说创作')">小说创作</button>
+            <button class="filter-btn" onclick="setCategory('音视频前端')">音视频前端</button>
+            <button class="filter-btn" onclick="setCategory('电力工程')">电力工程</button>
             <button class="filter-btn" onclick="setCategory('业务矩阵')">业务矩阵</button>
         </div>
     </div>
@@ -467,7 +488,7 @@ def render_dashboard_html(apps: List[Dict[str, Any]]) -> str:
                         ${{app.has_armor ? '<span class="tag-armor" title="已挂载反虚伪防爆装甲">ARMOR</span>' : ''}}
                     </td>
                     <td><span class="badge badge-category">${{escapeHtml(app.category)}}</span></td>
-                    <td><span class="badge badge-pass">${{escapeHtml(app.status)}}</span></td>
+                    <td><span class="badge ${{app.status === 'FAIL' ? 'badge-fail' : (app.status === 'WARN' ? 'badge-warn' : 'badge-pass')}}">${{escapeHtml(app.status)}}</span></td>
                     <td><div class="focus-text" title="${{escapeHtml(app.focus)}}">${{escapeHtml(app.focus)}}</div></td>
                     <td><span class="code-stats">Py: ${{app.py_count}} | Web: ${{app.web_count}}</span></td>
                     <td><code style="font-size: 12px; color: var(--text-muted);">${{escapeHtml(app.snapshot)}}</code></td>
@@ -530,9 +551,11 @@ def generate(output_path: Optional[Path] = None, open_browser: bool = False) -> 
 
     target.parent.mkdir(parents=True, exist_ok=True)
 
+    from agy_builder.atomic_fs import atomic_write_text
+
     apps = scan_fleet()
     content = render_dashboard_html(apps)
-    target.write_text(content, encoding="utf-8")
+    atomic_write_text(target, content, encoding="utf-8")
 
     if open_browser:
         try:

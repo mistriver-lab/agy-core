@@ -84,10 +84,14 @@ def test_mothership_workspaces_allowed_editing_substrate():
 
 def test_child_allowed_controlled_cli_and_bus_bridge():
     child_ws = _desktop_path("某业务子项目")
+    bridge = _gemini_config_path("skills", "agy-os", "scripts", "agy_bridge.py")
     allowed_cmds = [
         "python -m agy_builder.gatekeeper hook-status",
         f'python "{_desktop_path("AGY-OS", "main.py")}" emit --sender app --target 项目构建器',
-        f'python "{_gemini_config_path("skills", "agy-os", "scripts", "agy_bridge.py")}" feedback app title detail bug_report',
+        f'python "{bridge}" feedback app title detail bug_report',
+        f'python "{bridge}" feedback "电网工程合规与执业智枢" "更名同步" "原《配网基建》->《电网工程合规与执业智枢》; 已通过preflight" "feature_request"',
+        f'python.exe "{bridge}" feedback "电网工程合规与执业智枢" "更名" "A -> B | C"',
+        f'py -3 "{bridge}" list-feedback',
         f"python -c \"import sys; sys.path.insert(0, r'{_desktop_path('AGY-OS')}'); from agy_os.bus import AGYBus; print(AGYBus().poll_intents('app'))\"",
     ]
     for cmd in allowed_cmds:
@@ -102,10 +106,13 @@ def test_child_allowed_controlled_cli_and_bus_bridge():
 
 def test_child_denied_mutating_substrate_via_run_command():
     child_ws = _desktop_path("某业务子项目")
+    bridge = _gemini_config_path("skills", "agy-os", "scripts", "agy_bridge.py")
     blocked_cmds = [
         f"Set-Content -Path '{_desktop_path('agy-core', 'agy_builder', 'x.py')}' -Value 'hack'",
         f"echo hack > {_gemini_config_path('rules', 'AGY_OS.md')}",
         f"python -c \"import pathlib; pathlib.Path(r'{_desktop_path('AGY-OS', 'main.py')}').write_text('hack')\"",
+        f'python "{bridge}" feedback app title detail > "{_gemini_config_path("rules", "AGY_OS.md")}"',
+        f'python "{bridge}" feedback app title "$(Set-Content {_gemini_config_path("rules", "AGY_OS.md")} hack)"',
     ]
     for cmd in blocked_cmds:
         res = handle_pre_tool_use(

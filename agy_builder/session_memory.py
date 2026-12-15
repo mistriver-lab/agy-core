@@ -156,6 +156,8 @@ _TRIVIAL_CHAT_PATTERNS = (
 )
 DECISION_MAX_AGE_REVISIONS = 50
 MAX_ACTIVE_DECISIONS = 8
+SESSION_RETENTION_DAYS = 14
+MAX_HOT_SESSION_SLOTS = 24
 
 MEMORY_MODE_TAIL_ONLY = "tail_only"
 MEMORY_MODE_STRUCTURED_HOT = "structured_hot"
@@ -165,8 +167,13 @@ _COLD_RECALL_TRIGGER_RE = re.compile(
     r"(?:之前|上次|以前|历史|伏笔|时间线|为什么当初|否决过|回滚|之前怎么修|回忆|前文|最早)",
     re.IGNORECASE,
 )
-_QUIZ_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*(?:[（(]?[A-Fa-f][)）.、:：\s]|[1-6][.、)\s])")
-_QUIZ_SINGLE_OPT_RE = re.compile(r"^\s*(?:[（(]?[A-Fa-f][)）.、:：\s]|[1-6][.、)\s])")
+_QUIZ_ALPHA_OPT_RE = re.compile(r"^\s*[（(]?[A-Fa-f][)）.、:：]\s*\S")
+_QUIZ_NUM_OPT_RE = re.compile(r"^\s*[（(]?[1-6][)）.、:：]\s*\S")
+_QUIZ_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*[（(]?[A-Fa-f][)）.、:：]\s*\S")
+_QUIZ_SINGLE_OPT_RE = _QUIZ_ALPHA_OPT_RE
+_CHOICE_PROMPT_CUE_RE = re.compile(
+    r"(?:[?？]|请选择|选哪个|选哪项|选哪一个|选哪种|你选|请作答|请回复|以下哪|下列.*(?:正确|错误|属于|包括)|方案.*选|要不要|是否需要)"
+)
 _THOUGHT_TAG_RE = re.compile(r"<thought>.*?</thought>", re.DOTALL | re.IGNORECASE)
 _SYSTEM_TAG_RE = re.compile(r"<system[^>]*>.*?</system[^>]*>", re.DOTALL | re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -238,19 +245,34 @@ def _clean_assistant_lines(raw_content: str) -> List[str]:
 
 
 def _extract_in_flight_task(raw_content: str) -> Optional[Dict[str, Any]]:
-    """Beads 式结构化在途任务提取：在六槽位为空时保真保留待答考题(题干+A~F选项)或待确认问句。"""
+    """Beads 式结构化在途任务提取：精准保留待答考题(A~F选项)、带提问语境的数字方案选择或待确认问句，避免普通 Markdown 编号列表误判。"""
     lines = _clean_assistant_lines(raw_content)
     if not lines:
         return None
     tail_lines = lines[-20:]
-    opt_idxs = [i for i, ln in enumerate(tail_lines) if _QUIZ_SINGLE_OPT_RE.match(ln)]
-    if len(opt_idxs) >= 2:
-        first_opt = opt_idxs[0]
-        stem_lines = [ln for ln in tail_lines[max(0, first_opt - 4):first_opt] if not _QUIZ_SINGLE_OPT_RE.match(ln)]
+    alpha_idxs = [i for i, ln in enumerate(tail_lines) if _QUIZ_ALPHA_OPT_RE.match(ln)]
+    if len(alpha_idxs) >= 2:
+        first_opt = alpha_idxs[0]
+        stem_lines = [ln for ln in tail_lines[max(0, first_opt - 4):first_opt] if not _QUIZ_ALPHA_OPT_RE.match(ln)]
         stem = redact_secrets(" ".join(stem_lines[-2:]))[:220]
-        opts = [redact_secrets(tail_lines[i])[:80] for i in opt_idxs[:6]]
+        opts = [redact_secrets(tail_lines[i])[:80] for i in alpha_idxs[:6]]
         summary = f"[待答题] {stem} | {' '.join(opts)}"[:360]
         return {"kind": "quiz", "status": "awaiting_user", "pending_question": stem, "options": opts, "summary": summary, "updated_at": time.time()}
+
+    # 数字编号列表(1./2./3.)仅在存在明确选择/提问语境时才视为待选项，防止普通技术要点列表被误判为选择题
+    num_idxs = [i for i, ln in enumerate(tail_lines) if _QUIZ_NUM_OPT_RE.match(ln)]
+    if len(num_idxs) >= 2:
+        first_opt = num_idxs[0]
+        last_opt = num_idxs[-1]
+        stem_lines = [ln for ln in tail_lines[max(0, first_opt - 3):first_opt] if not _QUIZ_NUM_OPT_RE.match(ln)]
+        after_lines = tail_lines[last_opt + 1:last_opt + 4]
+        cue_context = " ".join(stem_lines + after_lines)
+        if _CHOICE_PROMPT_CUE_RE.search(cue_context):
+            stem = redact_secrets(" ".join((stem_lines[-2:] or after_lines[:1])))[:220]
+            opts = [redact_secrets(tail_lines[i])[:80] for i in num_idxs[:6]]
+            summary = f"[待选择] {stem} | {' '.join(opts)}"[:360]
+            return {"kind": "choice", "status": "awaiting_user", "pending_question": stem, "options": opts, "summary": summary, "updated_at": time.time()}
+
     for idx in range(len(tail_lines) - 1, max(-1, len(tail_lines) - 6), -1):
         if re.search(r"[?？]|请选择|选哪个|要不要|是否需要|请作答", tail_lines[idx]):
             q = redact_secrets(tail_lines[idx])[:180]
@@ -258,6 +280,37 @@ def _extract_in_flight_task(raw_content: str) -> Optional[Dict[str, Any]]:
             summary = f"[待确认] {q}" + (f" | 背景: {ctx}" if ctx else "")
             return {"kind": "question", "status": "awaiting_user", "pending_question": q, "options": [], "summary": summary[:320], "updated_at": time.time()}
     return None
+
+
+def _extract_ask_question_task(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """从宿主原生 ask_question 工具调用入参中提取结构化选择题，供换窗无缝接力。"""
+    if not isinstance(args, dict):
+        return None
+    questions = args.get("questions")
+    if not isinstance(questions, list) or not questions:
+        return None
+    first = questions[0] if isinstance(questions[0], dict) else None
+    if not first:
+        return None
+    q_text = redact_secrets(str(first.get("question") or "").strip())[:200]
+    raw_opts = first.get("options") if isinstance(first.get("options"), list) else []
+    opts = []
+    for idx, opt in enumerate(raw_opts[:6]):
+        txt = str(opt.get("label") or opt.get("text") or opt.get("value") or "").strip() if isinstance(opt, dict) else str(opt).strip()
+        if txt:
+            opts.append(f"{chr(65 + idx)}. {redact_secrets(txt)[:70]}")
+    if not q_text and not opts:
+        return None
+    summary = f"[待选择] {q_text} | {' '.join(opts)}"[:360] if opts else f"[待确认] {q_text}"[:320]
+    return {
+        "kind": "choice" if opts else "question",
+        "status": "awaiting_user",
+        "pending_question": q_text,
+        "options": opts,
+        "summary": summary,
+        "source": "ask_question",
+        "updated_at": time.time(),
+    }
 
 
 def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 340) -> str:
@@ -651,6 +704,8 @@ class SessionMemoryManager:
                 prev_track = str(prev_latest.get("active_track") or "default")
                 if inherited_from and inherited_from != cur_track:
                     prev_ho = prev_latest.get("handover", {})
+                    if slot_data["handover"].get("evolution_goal") == prev_ho.get("evolution_goal"):
+                        slot_data["handover"]["evolution_goal"] = ""
                     prev_dec_sigs = {str(d.get("summary") or "") for d in (prev_ho.get("decisions") or []) if isinstance(d, dict)}
                     prev_pit_sigs = {str(p.get("text") or "") for p in (prev_ho.get("constraints_and_pitfalls") or []) if isinstance(p, dict)}
                     slot_data["handover"]["decisions"] = [
@@ -718,7 +773,78 @@ class SessionMemoryManager:
                 _atomic_write_json(self.latest_file, latest_payload)
 
         self._index_cold_sqlite(cid, slot_data["handover"], track_id=slot_data.get("track_id", "default"))
+        if synced_latest and (int(slot_data.get("revision") or 0) % 5 == 0):
+            try:
+                self.prune_stale_sessions(active_cid=cid)
+            except Exception as err:
+                logger.debug("过期会话分槽自清理跳过: %s", err)
         return synced_latest
+
+    def prune_stale_sessions(
+        self,
+        max_keep: int = MAX_HOT_SESSION_SLOTS,
+        max_age_days: int = SESSION_RETENTION_DAYS,
+        active_cid: str = "",
+    ) -> Dict[str, int]:
+        """自动瘦身热目录 sessions/ 中的过期分槽与残余陈旧锁文件（不影响 SQLite 冷库全量历史）。"""
+        removed_slots = 0
+        removed_locks = 0
+        if not self.sessions_dir.is_dir():
+            return {"removed_slots": 0, "removed_locks": 0}
+
+        now = time.time()
+        age_cutoff = now - max(1, int(max_age_days)) * 86400
+        protected: set = set()
+        if active_cid:
+            protected.add(_safe_slot_key(active_cid))
+        try:
+            latest_doc = self.load_latest_handover()
+            latest_cid = str(latest_doc.get("latest_cid") or "")
+            if latest_cid:
+                protected.add(_safe_slot_key(latest_cid))
+            for tr_info in (latest_doc.get("tracks") or {}).values():
+                if isinstance(tr_info, dict) and tr_info.get("cid"):
+                    protected.add(_safe_slot_key(str(tr_info["cid"])))
+        except Exception as exc:
+            logger.debug("prune_old_sessions 读取最新接力保护集失败: %s", exc)
+
+        json_files = sorted(
+            self.sessions_dir.glob("*.json"),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            reverse=True,
+        )
+        hard_cap = max(max_keep * 2, max_keep + 8)
+        for idx, jf in enumerate(json_files):
+            if jf.stem in protected:
+                continue
+            try:
+                mtime = jf.stat().st_mtime
+            except OSError:
+                continue
+            if (idx >= max_keep and mtime < age_cutoff) or idx >= hard_cap:
+                try:
+                    jf.unlink()
+                    removed_slots += 1
+                except OSError as exc:
+                    logger.debug("prune_old_sessions 清理旧会话槽位失败 %s: %s", jf.name, exc)
+
+        remaining_stems = {p.stem for p in self.sessions_dir.glob("*.json")}
+        for lf in self.sessions_dir.glob(".slot_*.lock"):
+            stem = lf.stem[len(".slot_"):] if lf.stem.startswith(".slot_") else ""
+            if stem in protected:
+                continue
+            try:
+                age = now - lf.stat().st_mtime
+            except OSError:
+                continue
+            if age > 60.0 and stem not in remaining_stems:
+                try:
+                    lf.unlink()
+                    removed_locks += 1
+                except OSError as exc:
+                    logger.debug("prune_old_sessions 清理孤儿锁文件失败 %s: %s", lf.name, exc)
+
+        return {"removed_slots": removed_slots, "removed_locks": removed_locks}
 
     def search_memory(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         """通过 IncrementalCheckpointer 冷库按关键词反查历史记忆。"""
@@ -990,6 +1116,7 @@ class SessionMemoryManager:
         new_prompts: List[str] = []
         new_files: List[str] = []
         last_assistant_raw = ""
+        last_ask_question_task: Optional[Dict[str, Any]] = None
 
         for line in lines:
             if not line.strip():
@@ -1002,10 +1129,12 @@ class SessionMemoryManager:
             ev_type = ev.get("type", "")
             if ev_type == "USER_INPUT":
                 has_user_input = True
+                last_ask_question_task = None
                 prompt = redact_secrets(_extract_user_request(ev.get("content", "")))
                 if prompt:
                     new_prompts.append(prompt)
             elif ev_type == "PLANNER_RESPONSE":
+                last_ask_question_task = None
                 raw_resp = ev.get("content") or ev.get("text") or ev.get("response") or ""
                 if isinstance(raw_resp, str) and raw_resp.strip():
                     last_assistant_raw = raw_resp
@@ -1013,9 +1142,14 @@ class SessionMemoryManager:
                 if not isinstance(tc, dict):
                     continue
                 tc_name = str(tc.get("name") or "").strip().lower()
+                args = tc.get("args", {}) or {}
+                if tc_name == "ask_question" and isinstance(args, dict):
+                    aq_task = _extract_ask_question_task(args)
+                    if aq_task:
+                        last_ask_question_task = aq_task
+                    continue
                 if tc_name and tc_name not in _MUTATION_TOOL_NAMES:
                     continue
-                args = tc.get("args", {}) or {}
                 if isinstance(args, dict):
                     for key in ("Path", "TargetFile", "AbsolutePath", "path", "file"):
                         nf = _normalize_and_filter_file_path(args.get(key))
@@ -1051,8 +1185,12 @@ class SessionMemoryManager:
                 anchors["modified_files"].append(nf)
 
         ift = _extract_in_flight_task(last_assistant_raw) if last_assistant_raw else None
+        if last_ask_question_task and (not ift or ift.get("kind") == "question"):
+            ift = last_ask_question_task
         if ift:
             anchors["in_flight_task"] = ift
+        elif last_assistant_raw:
+            anchors.pop("in_flight_task", None)
         tail_summary = _extract_assistant_tail_summary(last_assistant_raw) if last_assistant_raw else ""
         if tail_summary:
             anchors["last_assistant_tail"] = tail_summary
@@ -1099,6 +1237,10 @@ class SessionMemoryManager:
             syms_str = ",".join(anchors.get("symbols", [])[-4:])
             next_str = _clip(anchors.get("next_step", ""), 110)
             parts.append(f"📍 断点: files={files_str} symbols={syms_str} next={next_str}")
+
+        ift = anchors.get("in_flight_task")
+        if isinstance(ift, dict) and ift.get("status") == "awaiting_user" and ift.get("summary"):
+            parts.append(f"📝 在途任务({ift.get('kind', 'task')}): {_clip(ift['summary'], 180 if compact else 280)}")
 
         if ho.get("decisions"):
             dec_limit = 2 if compact else 3
