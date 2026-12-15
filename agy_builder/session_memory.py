@@ -127,9 +127,11 @@ _TECH_ENTITY_RE = re.compile(
     re.IGNORECASE,
 )
 _QUIZ_CHOICE_RE = re.compile(
-    r"^(?:我?选(?:择)?|答案(?:是)?|就选)?\s*(?:[A-Fa-f]|第?[一二三四五六1-6]个?)(?:选项)?$",
+    r"^(?:我?选(?:择)?|多?选|答案(?:是|为)?|就选|第\s*\d+\s*题)?\s*"
+    r"(?:[A-Fa-f](?:[\s,，、/+&]*[A-Fa-f]){0,5}|[1-6](?:[\s,，、/+&]*[1-6]){0,5}|第?[一二三四五六1-6]个?|对|错|正确|错误)(?:选项)?$",
     re.IGNORECASE,
 )
+_SHORT_ALNUM_NOISE_RE = re.compile(r"^[A-Za-z0-9]{1,5}$")
 _TRIVIAL_EN_SHORT_RE = re.compile(
     r"^(?:done|ready|status|why|how|next|next\s+step|continue|ok|yes|no|option\s*[a-f1-6])[?.!\s]*$",
     re.IGNORECASE,
@@ -163,7 +165,8 @@ _COLD_RECALL_TRIGGER_RE = re.compile(
     r"(?:之前|上次|以前|历史|伏笔|时间线|为什么当初|否决过|回滚|之前怎么修|回忆|前文|最早)",
     re.IGNORECASE,
 )
-_QUIZ_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*[A-Da-d1-4][.、)\s]")
+_QUIZ_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*(?:[（(]?[A-Fa-f][)）.、:：\s]|[1-6][.、)\s])")
+_QUIZ_SINGLE_OPT_RE = re.compile(r"^\s*(?:[（(]?[A-Fa-f][)）.、:：\s]|[1-6][.、)\s])")
 _THOUGHT_TAG_RE = re.compile(r"<thought>.*?</thought>", re.DOTALL | re.IGNORECASE)
 _SYSTEM_TAG_RE = re.compile(r"<system[^>]*>.*?</system[^>]*>", re.DOTALL | re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -198,6 +201,8 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
         return False
     if _TRIVIAL_COMBO_RE.match(cleaned) or _QUIZ_CHOICE_RE.match(cleaned) or _TRIVIAL_EN_SHORT_RE.match(text):
         return False
+    if _SHORT_ALNUM_NOISE_RE.match(cleaned) and not _TECH_ENTITY_RE.search(cleaned):
+        return False
     is_interrogative = (
         text.endswith(("?", "？"))
         or cleaned.endswith(("吗", "么", "呢", "吧"))
@@ -214,7 +219,48 @@ def _is_substantive_goal_prompt(prompt: str) -> bool:
     return True
 
 
-def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 180) -> str:
+def _clean_assistant_lines(raw_content: str) -> List[str]:
+    if not raw_content or not isinstance(raw_content, str):
+        return []
+    cleaned = _THOUGHT_TAG_RE.sub(" ", raw_content)
+    cleaned = _SYSTEM_TAG_RE.sub(" ", cleaned)
+    cleaned = _HTML_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _CODE_BLOCK_RE.sub(" [代码略] ", cleaned)
+    out: List[str] = []
+    for ln in cleaned.splitlines():
+        s = ln.strip()
+        if not s or s.startswith(("🎯 [现场复原", "💡 【反重力", "💡 [选模提示]", "⚠️ 【AGY-OS", "🧯 【AGY-OS")):
+            continue
+        s = re.sub(r"^#{1,6}\s+", "", re.sub(r"^(?:>\s*)+", "", s)).strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def _extract_in_flight_task(raw_content: str) -> Optional[Dict[str, Any]]:
+    """Beads 式结构化在途任务提取：在六槽位为空时保真保留待答考题(题干+A~F选项)或待确认问句。"""
+    lines = _clean_assistant_lines(raw_content)
+    if not lines:
+        return None
+    tail_lines = lines[-20:]
+    opt_idxs = [i for i, ln in enumerate(tail_lines) if _QUIZ_SINGLE_OPT_RE.match(ln)]
+    if len(opt_idxs) >= 2:
+        first_opt = opt_idxs[0]
+        stem_lines = [ln for ln in tail_lines[max(0, first_opt - 4):first_opt] if not _QUIZ_SINGLE_OPT_RE.match(ln)]
+        stem = redact_secrets(" ".join(stem_lines[-2:]))[:220]
+        opts = [redact_secrets(tail_lines[i])[:80] for i in opt_idxs[:6]]
+        summary = f"[待答题] {stem} | {' '.join(opts)}"[:360]
+        return {"kind": "quiz", "status": "awaiting_user", "pending_question": stem, "options": opts, "summary": summary, "updated_at": time.time()}
+    for idx in range(len(tail_lines) - 1, max(-1, len(tail_lines) - 6), -1):
+        if re.search(r"[?？]|请选择|选哪个|要不要|是否需要|请作答", tail_lines[idx]):
+            q = redact_secrets(tail_lines[idx])[:180]
+            ctx = redact_secrets(" ".join(tail_lines[max(0, idx - 2):idx]))[:160]
+            summary = f"[待确认] {q}" + (f" | 背景: {ctx}" if ctx else "")
+            return {"kind": "question", "status": "awaiting_user", "pending_question": q, "options": [], "summary": summary[:320], "updated_at": time.time()}
+    return None
+
+
+def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 340) -> str:
     """安全提取末轮 PLANNER_RESPONSE 的轻量摘要（兼容选择题选项/待确认问句），用于纯对话接力。"""
     if not raw_content or not isinstance(raw_content, str):
         return ""
@@ -237,7 +283,10 @@ def _extract_assistant_tail_summary(raw_content: str, max_chars: int = 180) -> s
     if not text:
         return ""
 
-    tail_window = text[-600:]
+    ift = _extract_in_flight_task(raw_content)
+    if ift and ift.get("summary"):
+        return str(ift["summary"])[:max_chars]
+    tail_window = text[-1000:]
     if _QUIZ_OPTION_LINE_RE.search(tail_window) or tail_window.rstrip().endswith(("?", "？")):
         lines = [ln.strip() for ln in tail_window.splitlines() if ln.strip()]
         key_idx = -1
@@ -296,6 +345,9 @@ def resolve_memory_read_mode(
         f for f in mod_files
         if os.path.basename(str(f or "").replace("\\", "/").strip()).lower() != "state.md"
     ]
+    ift = anchors.get("in_flight_task") if isinstance(anchors, dict) else None
+    if isinstance(ift, dict) and ift.get("status") == "awaiting_user" and ift.get("kind") == "quiz":
+        return MEMORY_MODE_TAIL_ONLY
     next_src = anchors.get("next_step_source", "")
     if not non_state_files and next_src == "assistant_tail":
         return MEMORY_MODE_TAIL_ONLY
@@ -368,6 +420,7 @@ class SessionMemoryManager:
         self.checkpoints_dir = Path(checkpoints_dir).resolve() if checkpoints_dir else sp.checkpoints_dir
         self.memory_dir = self.workspace_dir / ".agents" / "memory"
         self.sessions_dir = self.memory_dir / "sessions"
+        self.tracks_dir = self.memory_dir / "tracks"
         self.latest_file = self.memory_dir / "latest_handover.json"
         self._checkpointer: Optional[IncrementalCheckpointer] = None
 
@@ -383,7 +436,26 @@ class SessionMemoryManager:
 
     def _ensure_dirs(self) -> None:
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.tracks_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _safe_track_key(track_id: Optional[str]) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", (track_id or "").strip().lower())[:24].strip("_")
+        return cleaned or "default"
+
+    @classmethod
+    def _infer_track_id(cls, handover: Dict[str, Any], explicit_track: Optional[str] = None) -> str:
+        if explicit_track:
+            return cls._safe_track_key(explicit_track)
+        anchors = handover.get("in_flight_anchors", {}) if isinstance(handover, dict) else {}
+        ift = anchors.get("in_flight_task") if isinstance(anchors, dict) else None
+        if isinstance(ift, dict) and ift.get("kind") == "quiz":
+            return "quiz"
+        mod_files = [f for f in (anchors.get("modified_files") or []) if os.path.basename(str(f).replace("\\", "/")).lower() != "state.md"]
+        if mod_files:
+            return "coding"
+        return "default"
 
     @staticmethod
     def _empty_handover() -> Dict[str, Any]:
@@ -405,8 +477,17 @@ class SessionMemoryManager:
             "user_preferences": [],
         }
 
-    def load_latest_handover(self) -> Dict[str, Any]:
-        """O(1) 读取热层交接记忆（带 Windows 并发读重试）。"""
+    def load_latest_handover(self, track_id: Optional[str] = None) -> Dict[str, Any]:
+        """O(1) 读取热层交接记忆；支持按 track_id 读取指定主题轨（带 Windows 并发读重试）。"""
+        if track_id:
+            tf = self.tracks_dir / f"{self._safe_track_key(track_id)}.json"
+            if tf.is_file():
+                try:
+                    data = json.loads(_fs_safe_read_text(tf, encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("handover"), dict):
+                        return data
+                except Exception as err:
+                    logger.debug("读取主题轨失败 [%s]: %s", tf, err)
         if self.latest_file.is_file():
             try:
                 data = json.loads(_fs_safe_read_text(self.latest_file, encoding="utf-8"))
@@ -414,7 +495,11 @@ class SessionMemoryManager:
                     return data
             except Exception as err:
                 logger.debug("读取 latest_handover.json 失败 [%s]: %s", self.latest_file, err)
-        return {"latest_cid": "", "updated_at": 0.0, "handover": self._empty_handover()}
+        return {"latest_cid": "", "active_track": "default", "tracks": {}, "updated_at": 0.0, "handover": self._empty_handover()}
+
+    def list_tracks(self) -> Dict[str, Any]:
+        """列出当前工作区所有活跃主题轨摘要（多主题隔离视图）。"""
+        return dict(self.load_latest_handover().get("tracks") or {})
 
     def _load_slot(self, cid: str) -> Dict[str, Any]:
         slot_file = self.sessions_dir / f"{_safe_slot_key(cid)}.json"
@@ -427,7 +512,8 @@ class SessionMemoryManager:
                 logger.debug("读取会话分槽失败 [%s]: %s", slot_file, err)
 
         ho = self._empty_handover()
-        latest = self.load_latest_handover().get("handover", {})
+        latest_doc = self.load_latest_handover()
+        latest = latest_doc.get("handover", {})
         if latest:
             ho["evolution_goal"] = latest.get("evolution_goal", "")
             ho["decisions"] = list(latest.get("decisions", []))
@@ -435,24 +521,55 @@ class SessionMemoryManager:
                 dict(p) for p in latest.get("constraints_and_pitfalls", []) if p.get("status") == "active"
             ]
             ho["user_preferences"] = list(latest.get("user_preferences", []))
-        return {"cid": cid, "byte_offset": 0, "updated_at": 0.0, "handover": ho}
+        return {
+            "cid": cid,
+            "byte_offset": 0,
+            "updated_at": 0.0,
+            "handover": ho,
+            "_inherited_from_track": str(latest_doc.get("active_track") or "default"),
+        }
 
     def _thread_id(self, cid: str) -> str:
         return f"memory:{self.workspace_dir.name}:{cid[:8]}"
 
-    def _index_cold_sqlite(self, cid: str, handover: Dict[str, Any]) -> None:
+    def _index_cold_sqlite(self, cid: str, handover: Dict[str, Any], track_id: str = "default") -> None:
         try:
+            ws_name = self.workspace_dir.name
             self.checkpointer.put(
                 thread_id=self._thread_id(cid),
                 state=handover,
-                metadata={
-                    "cid": cid,
-                    "workspace": str(self.workspace_dir),
-                    "goal": handover.get("evolution_goal", ""),
-                },
+                metadata={"cid": cid, "workspace": str(self.workspace_dir), "track_id": track_id, "goal": handover.get("evolution_goal", "")},
             )
+            obs: List[Dict[str, Any]] = []
+            anchors = handover.get("in_flight_anchors", {}) or {}
+            files = list(anchors.get("modified_files") or [])
+            if handover.get("evolution_goal"):
+                obs.append({"workspace": ws_name, "track_id": track_id, "cid": cid, "kind": "goal", "title": handover["evolution_goal"][:120], "summary": handover["evolution_goal"][:240], "content": handover["evolution_goal"], "files": files})
+            ift = anchors.get("in_flight_task")
+            if isinstance(ift, dict) and ift.get("summary"):
+                obs.append({"workspace": ws_name, "track_id": track_id, "cid": cid, "kind": f"in_flight_{ift.get('kind', 'task')}", "title": str(ift.get("pending_question") or ift["summary"])[:120], "summary": str(ift["summary"])[:260], "content": json.dumps(ift, ensure_ascii=False), "files": files})
+            for d in (handover.get("decisions") or [])[-4:]:
+                if isinstance(d, dict) and d.get("summary"):
+                    obs.append({"workspace": ws_name, "track_id": track_id, "cid": cid, "kind": "decision", "title": str(d["summary"])[:120], "summary": str(d["summary"])[:240], "content": json.dumps(d, ensure_ascii=False), "files": files})
+            for p in (handover.get("constraints_and_pitfalls") or [])[-6:]:
+                if isinstance(p, dict) and p.get("status") == "active" and p.get("text"):
+                    obs.append({"workspace": ws_name, "track_id": track_id, "cid": cid, "kind": str(p.get("kind") or "pitfall"), "title": str(p["text"])[:120], "summary": str(p["text"])[:240], "content": str(p["text"]), "files": files})
+            if obs:
+                self.checkpointer.put_observations(obs)
         except Exception as err:
             logger.debug("SQLite 冷库写入异常 [%s]: %s", cid, err)
+
+    def search_observations(self, query: str, track_id: Optional[str] = None, kind: Optional[str] = None, limit: int = 15) -> List[Dict[str, Any]]:
+        """L1 渐进检索：FTS5 返回紧凑 obs_id 索引，零全文 Token 膨胀。"""
+        return self.checkpointer.search_observations(query=query, workspace=self.workspace_dir.name, track_id=track_id, kind=kind, limit=limit)
+
+    def timeline_observations(self, anchor_obs_id: Optional[str] = None, track_id: Optional[str] = None, cid: Optional[str] = None, before: int = 3, after: int = 3, limit: int = 10) -> List[Dict[str, Any]]:
+        """L2 渐进检索：围绕锚点 obs_id 或主题轨展开时间线上下文。"""
+        return self.checkpointer.timeline_observations(anchor_obs_id=anchor_obs_id, workspace=self.workspace_dir.name, track_id=track_id, cid=cid, before=before, after=after, limit=limit)
+
+    def get_observations(self, obs_ids: List[str]) -> List[Dict[str, Any]]:
+        """L3 渐进检索：仅按需拉取目标 obs_id 完整正文与元数据。"""
+        return self.checkpointer.get_observations(obs_ids)
 
     @staticmethod
     def _merge_with_latest_handover(ho: Dict[str, Any], prev_ho: Dict[str, Any]) -> None:
@@ -526,10 +643,38 @@ class SessionMemoryManager:
                 _atomic_write_json(slot_file, slot_data)
             else:
                 synced_latest = True
+                cur_track = self._infer_track_id(slot_data["handover"], explicit_track=slot_data.get("track_id"))
+                inherited_from = slot_data.pop("_inherited_from_track", None)
+                slot_data["track_id"] = cur_track
                 prev_latest = self.load_latest_handover()
                 prev_rev = int(prev_latest.get("revision", 0) or 0)
+                prev_track = str(prev_latest.get("active_track") or "default")
+                if inherited_from and inherited_from != cur_track:
+                    prev_ho = prev_latest.get("handover", {})
+                    prev_dec_sigs = {str(d.get("summary") or "") for d in (prev_ho.get("decisions") or []) if isinstance(d, dict)}
+                    prev_pit_sigs = {str(p.get("text") or "") for p in (prev_ho.get("constraints_and_pitfalls") or []) if isinstance(p, dict)}
+                    slot_data["handover"]["decisions"] = [
+                        d for d in (slot_data["handover"].get("decisions") or [])
+                        if not (isinstance(d, dict) and str(d.get("summary") or "") in prev_dec_sigs)
+                    ]
+                    slot_data["handover"]["constraints_and_pitfalls"] = [
+                        p for p in (slot_data["handover"].get("constraints_and_pitfalls") or [])
+                        if not (isinstance(p, dict) and str(p.get("text") or "") in prev_pit_sigs)
+                    ]
                 if prev_latest.get("latest_cid") and prev_latest.get("latest_cid") != cid:
-                    self._merge_with_latest_handover(slot_data["handover"], prev_latest.get("handover", {}))
+                    if prev_track == cur_track:
+                        self._merge_with_latest_handover(slot_data["handover"], prev_latest.get("handover", {}))
+                    else:
+                        same_track_file = self.tracks_dir / f"{cur_track}.json"
+                        if same_track_file.is_file():
+                            same_track_prev = self.load_latest_handover(track_id=cur_track)
+                            if same_track_prev.get("latest_cid") and same_track_prev.get("latest_cid") != cid:
+                                self._merge_with_latest_handover(slot_data["handover"], same_track_prev.get("handover", {}))
+                        # 跨主题轨严格隔离，仅共享用户长期偏好，严禁互相覆盖目标与决策
+                        cur_prefs = slot_data["handover"].setdefault("user_preferences", [])
+                        for pf in (prev_latest.get("handover", {}).get("user_preferences") or []):
+                            if pf and pf not in cur_prefs:
+                                cur_prefs.append(pf)
                 next_revision = prev_rev + 1
                 slot_data["revision"] = next_revision
 
@@ -557,15 +702,22 @@ class SessionMemoryManager:
                 slot_data["handover"]["decisions"] = pinned_decisions + kept_regular
 
                 _atomic_write_json(slot_file, slot_data)
+                track_payload = {"latest_cid": cid, "track_id": cur_track, "revision": next_revision, "updated_at": slot_data["updated_at"], "handover": slot_data["handover"]}
+                _atomic_write_json(self.tracks_dir / f"{cur_track}.json", track_payload)
+                tracks_index = dict(prev_latest.get("tracks") or {})
+                anc_i = slot_data["handover"].get("in_flight_anchors", {}) or {}
+                tracks_index[cur_track] = {"cid": cid[:8], "updated_at": slot_data["updated_at"], "goal": str(slot_data["handover"].get("evolution_goal") or "")[:80], "in_flight_summary": str((anc_i.get("in_flight_task") or {}).get("summary") or anc_i.get("next_step") or "")[:140]}
                 latest_payload = {
                     "latest_cid": cid,
+                    "active_track": cur_track,
+                    "tracks": tracks_index,
                     "revision": next_revision,
                     "updated_at": slot_data["updated_at"],
                     "handover": slot_data["handover"],
                 }
                 _atomic_write_json(self.latest_file, latest_payload)
 
-        self._index_cold_sqlite(cid, slot_data["handover"])
+        self._index_cold_sqlite(cid, slot_data["handover"], track_id=slot_data.get("track_id", "default"))
         return synced_latest
 
     def search_memory(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
@@ -898,6 +1050,9 @@ class SessionMemoryManager:
             if nf and nf not in anchors["modified_files"]:
                 anchors["modified_files"].append(nf)
 
+        ift = _extract_in_flight_task(last_assistant_raw) if last_assistant_raw else None
+        if ift:
+            anchors["in_flight_task"] = ift
         tail_summary = _extract_assistant_tail_summary(last_assistant_raw) if last_assistant_raw else ""
         if tail_summary:
             anchors["last_assistant_tail"] = tail_summary
@@ -988,9 +1143,13 @@ class SessionMemoryManager:
         ho = self.load_latest_handover().get("handover", {})
         parts: List[str] = []
         anchors = ho.get("in_flight_anchors", {})
-        tail_next = anchors.get("last_assistant_tail") or anchors.get("next_step") or ""
-        if tail_next:
-            parts.append(f"💬 末轮接力: {tail_next}")
+        ift = anchors.get("in_flight_task")
+        if isinstance(ift, dict) and ift.get("summary"):
+            parts.append(f"📝 在途任务({ift.get('kind', 'task')}): {ift['summary']}")
+        else:
+            tail_next = anchors.get("last_assistant_tail") or anchors.get("next_step") or ""
+            if tail_next:
+                parts.append(f"💬 末轮接力: {tail_next}")
         prompts_tail = ho.get("user_prompts_tail") or []
         if prompts_tail:
             parts.append(f"🗣️ 近期提问: {' | '.join(prompts_tail[-2:])}")
@@ -1010,6 +1169,13 @@ class SessionMemoryManager:
         seen_goals: List[str] = []
         lines: List[str] = []
         for kw in keywords:
+            for obs_hit in self.search_observations(kw, limit=2):
+                label = f"[{obs_hit.get('obs_id', '')}/{obs_hit.get('track_id', '')}] {obs_hit.get('title', '')}"
+                if label and label not in seen_goals:
+                    seen_goals.append(label)
+                    lines.append(f"- {label}")
+            if len(lines) >= 3:
+                break
             for hit in self.search_memory(kw, limit=2):
                 ho_hit = hit.get("handover") or {}
                 goal = str(ho_hit.get("evolution_goal") or "").strip()

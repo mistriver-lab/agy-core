@@ -6,10 +6,12 @@ Antigravity 2.0 Project Builder - Incremental State Checkpointer (IncrementalChe
 3. 纯 Python 标准库零依赖实现，线程安全与进程安全，跨平台兼容。
 """
 import os
+import re
 import sys
 import json
 import time
 import uuid
+import hashlib
 import random
 import sqlite3
 import logging
@@ -21,6 +23,28 @@ from .substrate_paths import SubstratePaths
 
 logger = logging.getLogger(__name__)
 
+
+def _cjk_bigram_tokens(text: str) -> str:
+    if not text:
+        return ""
+    toks: List[str] = []
+    for m in re.finditer(r"[a-z0-9_./:-]{2,}|[\u4e00-\u9fff]+", str(text).lower()):
+        seg = m.group(0)
+        if "\u4e00" <= seg[0] <= "\u9fff":
+            toks.extend([seg] if len(seg) == 1 else [seg[i:i + 2] for i in range(len(seg) - 1)])
+        else:
+            toks.append(seg)
+    return " ".join(dict.fromkeys(toks))
+
+
+def _build_fts_expr(query: str, use_or: bool = False) -> str:
+    toks = [t for t in _cjk_bigram_tokens(query).split() if t][:12]
+    if not toks:
+        raw = re.sub(r'["*()]+', " ", (query or "").strip()).strip()
+        return f'"{raw}"' if raw else ""
+    sep = " OR " if use_or else " "
+    return sep.join('"' + t.replace('"', '""') + '"' for t in toks)
+
 class IncrementalCheckpointer:
     """
     增量断点与状态持久化管理器
@@ -28,6 +52,7 @@ class IncrementalCheckpointer:
     """
 
     _INITIALIZED_DBS: set = set()
+    _FTS5_STATUS: Dict[str, bool] = {}
 
     def __init__(self, storage_dir: Optional[Union[str, Path]] = None, db_name: str = "checkpoints.sqlite"):
         if storage_dir:
@@ -41,6 +66,7 @@ class IncrementalCheckpointer:
         if not (db_key in self._INITIALIZED_DBS and self.db_path.exists() and self.db_path.stat().st_size > 0):
             self._init_db()
             self._INITIALIZED_DBS.add(db_key)
+        self._fts5_enabled = bool(self._FTS5_STATUS.get(db_key, False))
 
     def _open_conn(self, *, autocommit: bool = False) -> sqlite3.Connection:
         """创建带 5s 超时与 busy_timeout 的 SQLite 连接；写事务可选 autocommit=True 配合 BEGIN IMMEDIATE"""
@@ -78,6 +104,36 @@ class IncrementalCheckpointer:
                     """)
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_thread_step ON checkpoints(thread_id, step);")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_thread_ts ON checkpoints(thread_id, timestamp);")
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS observations (
+                            obs_id TEXT NOT NULL PRIMARY KEY,
+                            workspace TEXT NOT NULL,
+                            track_id TEXT NOT NULL DEFAULT 'default',
+                            cid TEXT NOT NULL DEFAULT '',
+                            kind TEXT NOT NULL DEFAULT 'note',
+                            title TEXT NOT NULL DEFAULT '',
+                            summary TEXT NOT NULL DEFAULT '',
+                            content TEXT NOT NULL DEFAULT '',
+                            search_tokens TEXT NOT NULL DEFAULT '',
+                            files_json TEXT NOT NULL DEFAULT '[]',
+                            metadata_json TEXT NOT NULL DEFAULT '{}',
+                            timestamp REAL NOT NULL,
+                            created_at TEXT NOT NULL
+                        );
+                    """)
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_obs_ws_ts ON observations(workspace, timestamp DESC);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_obs_track_ts ON observations(workspace, track_id, timestamp DESC);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_obs_cid_ts ON observations(cid, timestamp DESC);")
+                    try:
+                        conn.execute("""
+                            CREATE VIRTUAL TABLE IF NOT EXISTS observations_fts USING fts5(
+                                obs_id UNINDEXED, workspace UNINDEXED, track_id UNINDEXED, kind UNINDEXED,
+                                title, summary, content, search_tokens, tokenize='unicode61'
+                            );
+                        """)
+                        self._FTS5_STATUS[str(self.db_path)] = True
+                    except sqlite3.OperationalError:
+                        self._FTS5_STATUS[str(self.db_path)] = False
                 return
             except sqlite3.OperationalError as e:
                 if self._is_retryable_lock_error(e) and attempt < max_attempts - 1:
@@ -370,4 +426,151 @@ class IncrementalCheckpointer:
             return hits
         except sqlite3.Error as e:
             logger.debug("检索检查点失败 [%s]: %s", query, e)
+            return []
+
+    def put_observations(self, items: List[Dict[str, Any]]) -> List[str]:
+        if not items:
+            return []
+        now_ts = time.time()
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        written: List[str] = []
+        rows = []
+        for it in items:
+            ws = str(it.get("workspace") or "").strip()
+            track = str(it.get("track_id") or "default").strip() or "default"
+            cid = str(it.get("cid") or "").strip()
+            kind = str(it.get("kind") or "note").strip()
+            title = str(it.get("title") or "").strip()[:160]
+            summary = str(it.get("summary") or title).strip()[:300]
+            content = str(it.get("content") or summary).strip()
+            obs_id = str(it.get("obs_id") or "").strip()
+            if not obs_id:
+                sig = f"{ws}|{track}|{kind}|{title}|{summary[:120]}"
+                obs_id = "obs_" + hashlib.sha1(sig.encode("utf-8", "ignore")).hexdigest()[:12]
+            toks = _cjk_bigram_tokens(f"{title} {summary} {content}")
+            files_j = json.dumps(it.get("files") or [], ensure_ascii=False)
+            meta_j = json.dumps(it.get("metadata") or {}, ensure_ascii=False)
+            ts = float(it.get("timestamp") or now_ts)
+            c_at = str(it.get("created_at") or now_str)
+            rows.append((obs_id, ws, track, cid, kind, title, summary, content, toks, files_j, meta_j, ts, c_at))
+            written.append(obs_id)
+        for attempt in range(5):
+            try:
+                with closing(self._open_conn(autocommit=True)) as conn:
+                    conn.execute("PRAGMA synchronous=NORMAL;")
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        cur = conn.cursor()
+                        for r in rows:
+                            cur.execute("""INSERT OR REPLACE INTO observations
+                                (obs_id,workspace,track_id,cid,kind,title,summary,content,search_tokens,files_json,metadata_json,timestamp,created_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?);""", r)
+                            if self._fts5_enabled:
+                                cur.execute("DELETE FROM observations_fts WHERE obs_id = ?;", (r[0],))
+                                cur.execute("""INSERT INTO observations_fts
+                                    (obs_id,workspace,track_id,kind,title,summary,content,search_tokens)
+                                    VALUES (?,?,?,?,?,?,?,?);""", (r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8]))
+                        conn.execute("COMMIT;")
+                        return written
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK;")
+                        raise
+            except sqlite3.OperationalError as e:
+                if self._is_retryable_lock_error(e) and attempt < 4:
+                    time.sleep(0.03 * (attempt + 1))
+                    continue
+                logger.debug("写入 observations 异常: %s", e)
+                return []
+        return []
+
+    def search_observations(self, query: str, workspace: Optional[str] = None, track_id: Optional[str] = None, kind: Optional[str] = None, limit: int = 15) -> List[Dict[str, Any]]:
+        if not query or not query.strip() or not self.db_path.exists():
+            return []
+        lim = max(1, int(limit))
+        conds, params = [], []
+        if workspace:
+            conds.append("o.workspace = ?"); params.append(workspace)
+        if track_id:
+            conds.append("o.track_id = ?"); params.append(track_id)
+        if kind:
+            conds.append("o.kind = ?"); params.append(kind)
+        extra_where = (" AND " + " AND ".join(conds)) if conds else ""
+        try:
+            with closing(self._open_conn()) as conn, conn:
+                cur = conn.cursor()
+                rows = []
+                if self._fts5_enabled:
+                    for use_or in (False, True):
+                        expr = _build_fts_expr(query, use_or=use_or)
+                        if not expr:
+                            break
+                        try:
+                            cur.execute(f"""SELECT o.obs_id,o.workspace,o.track_id,o.cid,o.kind,o.title,o.summary,o.created_at,o.timestamp,bm25(observations_fts) AS sc
+                                FROM observations_fts f JOIN observations o ON o.obs_id = f.obs_id
+                                WHERE observations_fts MATCH ?{extra_where}
+                                ORDER BY sc ASC, o.timestamp DESC LIMIT ?;""", [expr, *params, lim])
+                            rows = cur.fetchall()
+                        except sqlite3.OperationalError:
+                            rows = []
+                        if rows:
+                            break
+                if not rows:
+                    ql = query.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    pat = f"%{ql}%"
+                    cur.execute(f"""SELECT o.obs_id,o.workspace,o.track_id,o.cid,o.kind,o.title,o.summary,o.created_at,o.timestamp,0.0
+                        FROM observations o WHERE (LOWER(o.title) LIKE ? ESCAPE '\\' OR LOWER(o.summary) LIKE ? ESCAPE '\\' OR LOWER(o.content) LIKE ? ESCAPE '\\'){extra_where}
+                        ORDER BY o.timestamp DESC LIMIT ?;""", [pat, pat, pat, *params, lim])
+                    rows = cur.fetchall()
+                return [{"obs_id": r[0], "workspace": r[1], "track_id": r[2], "cid": r[3][:8], "kind": r[4], "title": r[5], "summary": r[6][:140], "created_at": r[7], "timestamp": r[8], "score": round(float(r[9] or 0.0), 4)} for r in rows]
+        except sqlite3.Error as e:
+            logger.debug("search_observations 异常 [%s]: %s", query, e)
+            return []
+
+    def timeline_observations(self, anchor_obs_id: Optional[str] = None, workspace: Optional[str] = None, track_id: Optional[str] = None, cid: Optional[str] = None, before: int = 3, after: int = 3, limit: int = 10) -> List[Dict[str, Any]]:
+        if not self.db_path.exists():
+            return []
+        try:
+            with closing(self._open_conn()) as conn, conn:
+                cur = conn.cursor()
+                if anchor_obs_id:
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE obs_id = ?;", (anchor_obs_id,))
+                    anc = cur.fetchone()
+                    if not anc:
+                        return []
+                    ws, trk, ats = anc[1], anc[2], anc[8]
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND timestamp < ? ORDER BY timestamp DESC LIMIT ?;", (ws, trk, ats, max(0, int(before))))
+                    pre = list(reversed(cur.fetchall()))
+                    cur.execute("SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations WHERE workspace=? AND track_id=? AND timestamp > ? ORDER BY timestamp ASC LIMIT ?;", (ws, trk, ats, max(0, int(after))))
+                    post = cur.fetchall()
+                    seq = pre + [anc] + post
+                    return [{"obs_id": r[0], "workspace": r[1], "track_id": r[2], "cid": r[3][:8], "kind": r[4], "title": r[5], "summary": r[6][:140], "created_at": r[7], "timestamp": r[8], "is_anchor": r[0] == anchor_obs_id} for r in seq]
+                conds, params = [], []
+                if workspace:
+                    conds.append("workspace = ?"); params.append(workspace)
+                if track_id:
+                    conds.append("track_id = ?"); params.append(track_id)
+                if cid:
+                    conds.append("cid LIKE ?"); params.append(f"{cid}%")
+                where = (" WHERE " + " AND ".join(conds)) if conds else ""
+                cur.execute(f"SELECT obs_id,workspace,track_id,cid,kind,title,summary,created_at,timestamp FROM observations{where} ORDER BY timestamp DESC LIMIT ?;", [*params, max(1, int(limit))])
+                seq = list(reversed(cur.fetchall()))
+                return [{"obs_id": r[0], "workspace": r[1], "track_id": r[2], "cid": r[3][:8], "kind": r[4], "title": r[5], "summary": r[6][:140], "created_at": r[7], "timestamp": r[8], "is_anchor": False} for r in seq]
+        except sqlite3.Error as e:
+            logger.debug("timeline_observations 异常: %s", e)
+            return []
+
+    def get_observations(self, obs_ids: List[str]) -> List[Dict[str, Any]]:
+        ids = [str(x).strip() for x in (obs_ids or []) if str(x).strip()]
+        if not ids or not self.db_path.exists():
+            return []
+        try:
+            with closing(self._open_conn()) as conn, conn:
+                cur = conn.cursor()
+                ph = ",".join("?" for _ in ids)
+                cur.execute(f"SELECT obs_id,workspace,track_id,cid,kind,title,summary,content,files_json,metadata_json,created_at,timestamp FROM observations WHERE obs_id IN ({ph});", ids)
+                by_id = {r[0]: {"obs_id": r[0], "workspace": r[1], "track_id": r[2], "cid": r[3], "kind": r[4], "title": r[5], "summary": r[6], "content": r[7], "files": json.loads(r[8] or "[]"), "metadata": json.loads(r[9] or "{}"), "created_at": r[10], "timestamp": r[11]} for r in cur.fetchall()}
+                return [by_id[i] for i in ids if i in by_id]
+        except sqlite3.Error as e:
+            logger.debug("get_observations 异常: %s", e)
             return []

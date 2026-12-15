@@ -1544,6 +1544,32 @@ def _is_inside_git_repo(start_dir: Path) -> bool:
     return False
 
 
+def _is_unsafe_ps_web_request(cmd: str, *, platform_name: Optional[str] = None) -> bool:
+    """
+    检测 Windows PowerShell 5.1 复合/管道/子表达式中缺少 -UseBasicParsing 或 -TimeoutSec 的裸 Invoke-WebRequest/iwr。
+    先剔除引号字面量并跳过只读检索/git/python/pytest 前缀，防止误伤 commit 文本或代码字符串。
+    """
+    eff_platform = platform_name or os.name
+    if eff_platform != "nt":
+        return False
+    cmd_strip = cmd.strip()
+    if not cmd_strip or _is_pure_readonly_git_search(cmd_strip):
+        return False
+    cmd_lower = cmd_strip.lower()
+    if any(
+        cmd_lower.startswith(prefix)
+        for prefix in ("git ", "python ", "python3 ", "pytest ", "rg ", "select-string ", "echo ", "write-host ", "write-output ")
+    ):
+        return False
+    # 剔除成对引号内容，仅检测真实执行的命令词
+    unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', ' ', cmd_strip)
+    if not re.search(r'(?:^|[\s;(&{|])(?:invoke-webrequest|iwr)\b', unquoted, re.I):
+        return False
+    has_basic = bool(re.search(r'(?:^|\s)-usebasicparsing\b', unquoted, re.I))
+    has_timeout = bool(re.search(r'(?:^|\s)-timeoutsec\b', unquoted, re.I))
+    return not (has_basic and has_timeout)
+
+
 def check_command_interactive_overwrite(
     cmd: str,
     *,
@@ -1551,14 +1577,33 @@ def check_command_interactive_overwrite(
     cwd: Optional[Path] = None,
 ) -> Optional[str]:
     """
-    检查并在命令缺失静默确认参数时返回补全后的改写命令 (SPEC-35 Overwrite)
-    仅对行首单条包管理命令补全 -y，严禁匹配含管道/分号/引号的复合命令，防止误伤 echo 或脚本字符串。
+    检查并在命令缺失静默确认/防卡死参数时返回补全后的改写命令 (SPEC-35 Overwrite)
+    仅对行首单条简单命令补全参数，严禁匹配含管道/分号/子表达式的复合命令，防止误伤 echo 或脚本字符串。
     """
     cmd_strip = cmd.strip()
-    if any(sep in cmd_strip for sep in (";", "|", "&&", "||", "\n", "'", '"', "`")):
-        return None
     cmd_lower = cmd_strip.lower()
     eff_platform = platform_name or os.name
+
+    # 0. Windows PS 5.1 网络探测防卡死: 单条 Invoke-WebRequest/iwr/Invoke-RestMethod/irm 静默补参（允许带引号 URL，禁止复合/管道/子表达式）
+    if eff_platform == "nt" and not any(
+        sep in cmd_strip for sep in (";", "|", "&&", "||", "\n", "`", "(", ")", "{", "}", ">", "<")
+    ):
+        if re.match(r'^(?:invoke-webrequest|iwr)\s+', cmd_lower):
+            missing_flags: List[str] = []
+            if not re.search(r'(?:^|\s)-usebasicparsing\b', cmd_lower):
+                missing_flags.append("-UseBasicParsing")
+            if not re.search(r'(?:^|\s)-timeoutsec\b', cmd_lower):
+                missing_flags.append("-TimeoutSec 10")
+            if missing_flags:
+                return f"{cmd_strip} {' '.join(missing_flags)}"
+            return None
+        if re.match(r'^(?:invoke-restmethod|irm)\s+', cmd_lower):
+            if not re.search(r'(?:^|\s)-timeoutsec\b', cmd_lower):
+                return f"{cmd_strip} -TimeoutSec 10"
+            return None
+
+    if any(sep in cmd_strip for sep in (";", "|", "&&", "||", "\n", "'", '"', "`")):
+        return None
 
     # 1. apt / apt-get install
     if re.match(r'^(?:sudo\s+)?(apt|apt-get)\s+install\b', cmd_lower):
@@ -1651,9 +1696,14 @@ def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                     if cold_msg:
                         steps.append({"systemMessage": {"systemMessage": cold_msg}})
                 elif mode == MEMORY_MODE_TAIL_ONLY:
-                    tail = (ho.get("in_flight_anchors") or {}).get("last_assistant_tail", "")
-                    if tail:
-                        steps.append({"systemMessage": {"systemMessage": f"💬 [上轮答复接力] {tail}"}})
+                    anc = ho.get("in_flight_anchors") or {}
+                    ift = anc.get("in_flight_task")
+                    if isinstance(ift, dict) and ift.get("summary"):
+                        steps.append({"systemMessage": {"systemMessage": f"📝 [在途任务接力] {ift['summary']}"}})
+                    else:
+                        tail = anc.get("last_assistant_tail", "")
+                        if tail:
+                            steps.append({"systemMessage": {"systemMessage": f"💬 [上轮答复接力] {tail}"}})
         except Exception as mem_err:
             logger.debug("PreInvocation 记忆路由异常: %s", mem_err)
         try:
@@ -2005,6 +2055,18 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
                 }
             }
 
+        # Windows PS 5.1 复合/管道裸 Invoke-WebRequest 防挂死阻断（单条简单命令已在上方静默补参放行）
+        if _is_unsafe_ps_web_request(cmd):
+            return {
+                "decision": "deny",
+                "reason": (
+                    "🛑 【AGY-OS Windows PS 5.1 网络探测防挂死阻断】检测到复合/管道命令中存在裸 Invoke-WebRequest/iwr（缺少 -UseBasicParsing 或 -TimeoutSec），"
+                    "在 Windows PowerShell 5.1 非交互终端下极易触发 IE COM 引擎阻塞或无限挂起！\n"
+                    "👉 强制整改路径: 优先改用 `python -c \"import urllib.request...\"`（显式 timeout）或 `curl.exe --max-time 5 ...`，"
+                    "若确需使用 Invoke-WebRequest 请同时显式补充 `-UseBasicParsing -TimeoutSec 5`。"
+                ),
+            }
+
         # 仅无命令拼接的单条白名单命令才提前放行，避免 "cd /tmp && git clone ..." 借前缀绕过后续门禁
         if not any(tok in cmd for tok in (";", "&&", "||", "|", "\n")):
             for prefix in SAFE_COMMAND_PREFIXES:
@@ -2196,9 +2258,9 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
                 ho = mgr.load_latest_handover().get("handover", {})
                 mem_mode = resolve_memory_read_mode(ho)
                 if mem_mode == "tail_only":
-                    # 末轮接力优先：STATE.md 快照可能滞后于刷题/问答进度，压缩快照为末轮接力让出至少 360 字符预算
+                    # 末轮接力优先：为结构化在途任务(题干+A~F选项)预留至少 460 字符预算防截断
                     alert_len = len(alert_block) + 1 if alert_block else 0
-                    briefing = briefing[: max(240, 980 - 360 - alert_len)] + "\n⚠️ STATE.md 待办可能滞后，以下「末轮接力」优先"
+                    briefing = briefing[: max(200, 980 - 460 - alert_len)] + "\n⚠️ STATE.md 待办可能滞后，以下「在途任务/末轮接力」优先"
                 reserved_len = len(briefing) + (len(alert_block) + 1 if alert_block else 0)
                 mem_budget = max(0, 980 - reserved_len)
                 if mem_budget >= 120:
@@ -2271,7 +2333,11 @@ def _sync_state_md_from_handover(target_ws: Path) -> bool:
 
         from .session_memory import _is_substantive_goal_prompt
 
+        active_track = str(data.get("active_track") or "default").strip().lower()
         handover = data.get("handover") if isinstance(data.get("handover"), dict) else {}
+        ift_check = (handover.get("in_flight_anchors") or {}).get("in_flight_task")
+        if active_track == "quiz" or (isinstance(ift_check, dict) and ift_check.get("kind") == "quiz"):
+            return False
         raw_goal = str(handover.get("evolution_goal") or "").strip()
         if raw_goal and not _is_substantive_goal_prompt(raw_goal):
             raw_goal = ""
