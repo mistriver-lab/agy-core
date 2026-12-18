@@ -136,3 +136,18 @@ def test_mcp_config_exceeds_server_budget_fails(tmp_path):
     r = BloatGuard(workspace_dir=p).check_project(p)
     assert r["passed"] is False
     assert any("MCP 服务数量超标" in v for v in r["violations"])
+
+
+def test_combined_global_and_project_always_on_budget(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    global_rules = fake_home / ".gemini" / "config" / "rules"
+    global_rules.mkdir(parents=True)
+    (global_rules / "AGY_OS.md").write_bytes(b"g" * 7000)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    p = _make_project(tmp_path / "proj_combo", 6000)
+    r = BloatGuard(workspace_dir=p).check_project(p)
+    assert r["passed"] is False
+    assert r["metrics"]["global_rules_bytes"] == 7000
+    assert r["metrics"]["combined_always_on_bytes"] >= 13000
+    assert any("联合体积超标" in v for v in r["violations"])

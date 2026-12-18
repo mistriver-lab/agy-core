@@ -639,6 +639,46 @@ class TestCrossSessionMemorySync(unittest.TestCase):
         state_lines = (self.workspace / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertGreater(len(state_lines), 40, f"Stop 不应静默裁切 STATE.md: {len(state_lines)}")
 
+    def test_session_start_hydrates_web_advisor_lease_hint_default_off(self):
+        from agy_builder.global_hook_engine import handle_session_start
+
+        bus_dir = self.root / "bus_test"
+        bus_dir.mkdir(parents=True, exist_ok=True)
+        ledger = bus_dir / "web_advisor_leases.json"
+        ledger.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "leases": [
+                        {
+                            "lease_id": "wl_20261218_165000_abc123",
+                            "conversation_id": "cid-match-001",
+                            "route_channel": "web_advisor_cid-matc",
+                            "state": "HANDED_OFF",
+                            "expires_at": 9999999999.0,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_env = os.environ.get("AGY_WEB_MCP_BUS_ROOT")
+        os.environ["AGY_WEB_MCP_BUS_ROOT"] = str(bus_dir)
+        try:
+            res_other = handle_session_start({"conversationId": "cid-other-999", "workspacePaths": [str(self.workspace)]})
+            msg_other = res_other["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertNotIn("外脑球待收", msg_other)
+
+            res_hit = handle_session_start({"conversationId": "cid-match-001", "workspacePaths": [str(self.workspace)]})
+            msg_hit = res_hit["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("wl_20261218_165000_abc123", msg_hit)
+            self.assertIn("web_advisor_cid-matc", msg_hit)
+        finally:
+            if old_env is None:
+                os.environ.pop("AGY_WEB_MCP_BUS_ROOT", None)
+            else:
+                os.environ["AGY_WEB_MCP_BUS_ROOT"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

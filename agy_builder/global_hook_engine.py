@@ -2153,6 +2153,35 @@ def _is_disallowed_memory_workspace(ws_path: Path) -> bool:
     return False
 
 
+def _format_web_advisor_lease_hint(cur_cid: str) -> str:
+    """O(1) 读取外脑租约账本，仅在当前会话有在途/待收外脑球时返回 1 行恢复指针（Default-Off）。"""
+    cid = (cur_cid or "").strip()
+    if not cid:
+        return ""
+    try:
+        import time
+        bus_root = Path(os.environ.get("AGY_WEB_MCP_BUS_ROOT") or (Path.home() / ".gemini" / "antigravity" / "bus"))
+        ledger = bus_root / "web_advisor_leases.json"
+        if not ledger.is_file():
+            return ""
+        data = json.loads(ledger.read_text(encoding="utf-8"))
+        now = time.time()
+        for item in reversed(data.get("leases") or []):
+            if cid not in (item.get("conversation_id"), item.get("claimed_by_conversation_id")):
+                continue
+            st = item.get("state")
+            lid = item.get("lease_id", "")
+            if st == "HANDED_OFF":
+                ch = item.get("route_channel") or "default"
+                return f"📡 [外脑球待收] lease={lid} | channel={ch} | 说「接外脑球」即收"
+            if st in ("PACKED", "IN_FLIGHT") and now < float(item.get("expires_at", 0)):
+                slug = item.get("task_slug") or item.get("target_app") or ""
+                return f"🔒 [外脑占用中] lease={lid} | task={slug}"
+    except Exception:
+        pass
+    return ""
+
+
 def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     SessionStart Hook 处理器 (SPEC-35):
@@ -2278,6 +2307,11 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
             alert_lines.extend(str(x) for x in compact_lines if str(x).strip())
     except Exception as alert_err:
         logger.debug("SessionStart 健康告警采集异常: %s", alert_err)
+
+    cur_cid = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+    lease_hint = _format_web_advisor_lease_hint(cur_cid)
+    if lease_hint:
+        alert_lines.append(lease_hint)
 
     alert_block = "\n".join(alert_lines)
     mem_block = ""

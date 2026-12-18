@@ -18,6 +18,7 @@ from typing import Dict, Any, List, Optional, Union
 logger = logging.getLogger(__name__)
 
 DEFAULT_ALWAYS_ON_MAX_BYTES = 8192      # 8KB
+DEFAULT_COMBINED_ALWAYS_ON_MAX_BYTES = 12288  # 12KB (全局 + 子项目 always_on 联合上限)
 DEFAULT_SINGLE_RULE_MAX_BYTES = 24000   # 24KB (Antigravity 官方单文件上限)
 DEFAULT_STATE_MAX_LINES = 40            # 40 行
 DEFAULT_ROOT_ENTRIES_MAX = 40           # 40 个
@@ -48,6 +49,7 @@ class BloatGuard:
         """加载预算配置，优先级: override > 指定路径 > 本地规则目录 > 默认值"""
         base = {
             "always_on_max_bytes": DEFAULT_ALWAYS_ON_MAX_BYTES,
+            "combined_always_on_max_bytes": DEFAULT_COMBINED_ALWAYS_ON_MAX_BYTES,
             "single_rule_max_bytes": DEFAULT_SINGLE_RULE_MAX_BYTES,
             "state_max_lines": DEFAULT_STATE_MAX_LINES,
             "root_entries_max": DEFAULT_ROOT_ENTRIES_MAX,
@@ -327,6 +329,21 @@ class BloatGuard:
                 f"always_on 规则总体积超标: {total_always_on_bytes}B > {max_always_on}B"
             )
 
+        global_rules_dir = Path.home() / ".gemini" / "config" / "rules"
+        global_rules_bytes = 0
+        if global_rules_dir.is_dir():
+            for grf in global_rules_dir.glob("*.md"):
+                try:
+                    global_rules_bytes += grf.stat().st_size
+                except OSError:
+                    pass
+        combined_always_on_bytes = global_rules_bytes + total_always_on_bytes
+        max_combined = project_budget.get("combined_always_on_max_bytes", DEFAULT_COMBINED_ALWAYS_ON_MAX_BYTES)
+        if combined_always_on_bytes > max_combined:
+            violations.append(
+                f"全局+子项目 always_on 联合体积超标: {combined_always_on_bytes}B ({global_rules_bytes}B+{total_always_on_bytes}B) > {max_combined}B"
+            )
+
         # 2. 检查 STATE.md
         state_file = p / "STATE.md"
         state_lines = None
@@ -370,6 +387,9 @@ class BloatGuard:
             "metrics": {
                 "always_on_bytes": total_always_on_bytes,
                 "always_on_max_bytes": max_always_on,
+                "global_rules_bytes": global_rules_bytes,
+                "combined_always_on_bytes": combined_always_on_bytes,
+                "combined_always_on_max_bytes": max_combined,
                 "state_lines": state_lines,
                 "state_max_lines": max_state_lines,
                 "root_entries": root_entries,
