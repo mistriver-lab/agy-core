@@ -152,6 +152,13 @@ def register_subparsers(subparsers):
     p_gstat.add_argument("target", nargs="?", default=".", help="Target project path or name (default: .)")
     p_gstat.add_argument("--stale-days", type=int, default=14, help="Stale branch threshold in days (default: 14)")
     p_gstat.add_argument("--json", action="store_true", help="Output JSON result")
+    p_cp = subparsers.add_parser("checkpoint", help="Deterministic verify-then-commit local checkpoint gate (never pushes)")
+    p_cp.add_argument("target", nargs="?", default=".", help="Target repository path or name (default: .)")
+    p_cp.add_argument("-m", "--message", required=True, help="Conventional commit message (e.g. 'fix: ...')")
+    p_cp.add_argument("-f", "--file", dest="files", action="append", default=[], help="Specific file to commit (repeatable)")
+    p_cp.add_argument("--all", dest="all_files", action="store_true", help="Explicitly stage all changes (use only when solo)")
+    p_cp.add_argument("--test-target", default=None, help="Optional pytest target passed to verify")
+    p_cp.add_argument("--json", action="store_true", help="Output JSON result")
 
 
 def dispatch(action, args, gk, argv=None, parser=None):
@@ -904,6 +911,70 @@ def dispatch(action, args, gk, argv=None, parser=None):
         if argv is not None:
             return 0
         sys.exit(0)
+    elif action == "checkpoint":
+        from ..git_governor import create_checkpoint_commit, detect_sensitive_paths
+        target_dir = gk._resolve_target_dir(getattr(args, "target", "."))
+        files = [str(f).strip() for f in (getattr(args, "files", None) or []) if str(f).strip()]
+        all_files = bool(getattr(args, "all_files", False))
+        msg = str(getattr(args, "message", "") or "").strip()
+        if not files and not all_files:
+            err = {"committed": False, "blocked": True, "reason": "files_required_for_isolation"}
+            if getattr(args, "json", False):
+                from ..fast_json import dumps
+                print(dumps(err))
+            else:
+                print("🛑 [Checkpoint 阻断] 多窗口并行安全规范要求显式传 `--file <path>`（或仅单人时传 `--all`）。")
+            if argv is not None:
+                return 1
+            sys.exit(1)
+        if files and detect_sensitive_paths(files):
+            hits = detect_sensitive_paths(files)
+            err = {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
+            if getattr(args, "json", False):
+                from ..fast_json import dumps
+                print(dumps(err))
+            else:
+                print(f"🛑 [Checkpoint 阻断] 检测到敏感文件，物理拒绝提交: {hits}")
+            if argv is not None:
+                return 1
+            sys.exit(1)
+        verify_res = gk.run_smoke_verification(
+            test_target=getattr(args, "test_target", None),
+            mode="adaptive",
+        )
+        if not verify_res.get("success"):
+            err = {"committed": False, "blocked": True, "reason": "verification_failed", "badge": verify_res.get("badge", "")}
+            if getattr(args, "json", False):
+                from ..fast_json import dumps
+                print(dumps(err))
+            else:
+                print(verify_res.get("badge", ""))
+                print("🛑 [Checkpoint 阻断] 门禁测试未通过，物理拒绝执行 git commit。")
+            if argv is not None:
+                return 1
+            sys.exit(1)
+        res = create_checkpoint_commit(
+            target_dir,
+            msg,
+            skip_hooks=True,
+            stage_all=bool(all_files and not files),
+            files=files or None,
+            require_conventional=True,
+        )
+        if getattr(args, "json", False):
+            from ..fast_json import dumps
+            print(dumps(res))
+        else:
+            if res.get("committed"):
+                print(f"🟢 [Checkpoint 存档] {res.get('branch')} @ {res.get('commit_sha')} | {res.get('message')} ({res.get('files_committed')} files)")
+            elif res.get("skipped"):
+                print(f"⏭️ [Checkpoint 跳过] {res.get('reason')}")
+            else:
+                print(f"🛑 [Checkpoint 失败] {res.get('reason') or res.get('error')}")
+        ec = 0 if (res.get("committed") or res.get("skipped")) else 1
+        if argv is not None:
+            return ec
+        sys.exit(ec)
     else:
         return None
     return 0

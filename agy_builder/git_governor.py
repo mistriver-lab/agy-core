@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -18,6 +19,9 @@ SECRET_FILE_NAMES = frozenset({
 SECRET_EXTENSIONS = (".key", ".pem", ".p12", ".pfx")
 DEFAULT_STALE_BRANCH_DAYS = 14
 PRE_COMMIT_MARKER = "# AGY-OS Managed Pre-commit Gate"
+_CONVENTIONAL_COMMIT_RE = re.compile(
+    r"^(?:feat|fix|test|docs|refactor|chore|perf|ci|build|style)(?:\([^)]+\))?:\s+\S+"
+)
 DEFAULT_GITIGNORE_RULES: Tuple[str, ...] = (
     "__pycache__/", "*.py[cod]", "*$py.class", ".pytest_cache/",
     ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/", "dist/", "build/", "*.egg-info/",
@@ -140,38 +144,65 @@ def inspect_git_health(
 
 
 def create_checkpoint_commit(
-    repo_dir: Union[str, Path], message: str, *, skip_hooks: bool = False, stage_all: bool = True
+    repo_dir: Union[str, Path],
+    message: str,
+    *,
+    skip_hooks: bool = False,
+    stage_all: bool = True,
+    files: Optional[List[str]] = None,
+    require_conventional: bool = False,
 ) -> Dict[str, Any]:
     target = Path(repo_dir).resolve()
+    msg = (message or "chore: checkpoint").strip()
+    if require_conventional and not _CONVENTIONAL_COMMIT_RE.match(msg):
+        return {
+            "committed": False,
+            "blocked": True,
+            "reason": "invalid_commit_message",
+            "message": msg,
+        }
     health = inspect_git_health(target, check_stale_branches=False)
     if not health["is_repo"]:
         return {"committed": False, "skipped": True, "reason": "not_a_git_repo"}
     if health["is_clean"]:
         return {"committed": False, "skipped": True, "reason": "working_tree_clean", "branch": health["branch"]}
-    s_rc, s_out, s_err = _run_git(["-c", "core.quotepath=false", "status", "--porcelain", "-uall"], target, timeout=5.0)
-    if s_rc != 0:
-        return {"committed": False, "blocked": True, "reason": "status_check_failed", "error": (s_err or s_out).strip()}
-    cands = [
-        ln[3:].split(" -> ", 1)[-1].strip()
-        for ln in s_out.splitlines()
-        if len(ln) >= 4 and ln[:2] not in ("D ", " D", "DD")
-    ]
-    hits = detect_sensitive_paths(cands)
-    if hits:
-        return {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
-    if stage_all:
-        a_rc, a_out, a_err = _run_git(["add", "-A"], target, timeout=5.0)
+
+    target_files = [str(f).strip() for f in (files or []) if str(f).strip()]
+    if target_files:
+        hits = detect_sensitive_paths(target_files)
+        if hits:
+            return {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
+        a_rc, a_out, a_err = _run_git(["add", "--", *target_files], target, timeout=5.0)
         if a_rc != 0:
             return {"committed": False, "error": (a_err or a_out).strip()}
-    msg = (message or "chore: checkpoint").strip()
-    cmd = ["commit", "-m", msg] + (["--no-verify"] if skip_hooks else [])
+        cmd = ["commit", "-m", msg] + (["--no-verify"] if skip_hooks else []) + ["--", *target_files]
+        files_count = len(target_files)
+    else:
+        s_rc, s_out, s_err = _run_git(["-c", "core.quotepath=false", "status", "--porcelain", "-uall"], target, timeout=5.0)
+        if s_rc != 0:
+            return {"committed": False, "blocked": True, "reason": "status_check_failed", "error": (s_err or s_out).strip()}
+        cands = [
+            ln[3:].split(" -> ", 1)[-1].strip()
+            for ln in s_out.splitlines()
+            if len(ln) >= 4 and ln[:2] not in ("D ", " D", "DD")
+        ]
+        hits = detect_sensitive_paths(cands)
+        if hits:
+            return {"committed": False, "blocked": True, "reason": "sensitive_files_detected", "sensitive_files": hits}
+        if stage_all:
+            a_rc, a_out, a_err = _run_git(["add", "-A"], target, timeout=5.0)
+            if a_rc != 0:
+                return {"committed": False, "error": (a_err or a_out).strip()}
+        cmd = ["commit", "-m", msg] + (["--no-verify"] if skip_hooks else [])
+        files_count = health["dirty_count"]
+
     c_rc, c_out, c_err = _run_git(cmd, target, timeout=15.0)
     if c_rc != 0:
         return {"committed": False, "error": (c_err or c_out).strip()}
     sh_rc, sh_out, _ = _run_git(["rev-parse", "--short", "HEAD"], target)
     return {
         "committed": True, "commit_sha": sh_out.strip() if sh_rc == 0 else "",
-        "branch": health["branch"], "message": msg, "files_committed": health["dirty_count"],
+        "branch": health["branch"], "message": msg, "files_committed": files_count,
     }
 
 
