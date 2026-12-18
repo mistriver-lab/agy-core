@@ -28,6 +28,18 @@ _TIER_TO_RANK: Dict[str, int] = {
     "L4": 4,
 }
 
+_THINKING_TO_RANK: Dict[str, int] = {"low": 1, "medium": 2, "high": 3, "extra": 4}
+
+_HEAVY_DEV_GUARD_RE = re.compile(
+    r"(?:重构|排查|死锁|泄漏|崩溃|架构|设计|实现|优化|迁移|竞态|审查|体检|标书|多模块|跨文件|fallback|race\s+condition|deadlock|memory\s+leak|refactor|debug|audit)",
+    re.IGNORECASE,
+)
+
+_SESSION_CLOSING_MICRO_RE = re.compile(
+    r"(?:看下?日志|跑下?测试|更新\s*state\.md|查\s*ci|看状态|改版本号|下载\s*ipa)",
+    re.IGNORECASE,
+)
+
 _CONTINUATION_ACK_RE = re.compile(
     r"^(?:来吧|继续|好的|好|行|可以|确认|开始|执行|没问题|同意|通过|ok|yes|go|proceed|continue|run|do it)[。！!.,，\s]*$",
     re.IGNORECASE,
@@ -98,7 +110,11 @@ def sync_calibration_registry_to_global(
             continue
         tid = str(item["task_id"])
         existing = existing_entries_by_id.get(tid)
-        if existing is not None and str(existing.get("updated_at", "")) > str(item.get("updated_at", "")):
+        ex_ts = str(existing.get("updated_at", "")) if existing is not None else ""
+        sd_ts = str(item.get("updated_at", ""))
+        if existing is not None and (
+            ex_ts > sd_ts or (ex_ts == sd_ts and existing.get("source_level") == "A_personal_empirical")
+        ):
             merged_by_id[tid] = existing
         else:
             merged_by_id[tid] = item
@@ -166,15 +182,15 @@ def parse_current_model(raw_model: str) -> ParsedModel:
     if not low or low in ("auto", "default", "unknown", "none"):
         return ParsedModel(raw=raw, family="unknown", thinking_level="unknown", rank=0, is_known=False)
 
-    # 提取思考等级
+    # 提取思考等级（严格词边界，防 workflow/slow/media 误判）
     thinking = "medium"
-    if "xhigh" in low or "extra" in low:
+    if re.search(r"\b(?:xhigh|extra)\b", low):
         thinking = "extra"
-    elif "high" in low:
+    elif re.search(r"\bhigh\b", low):
         thinking = "high"
-    elif "low" in low or "flash_lite" in low or "flash-lite" in low:
+    elif re.search(r"\blow\b|flash[-_]lite", low):
         thinking = "low"
-    elif "medium" in low or "med" in low:
+    elif re.search(r"\b(?:medium|med)\b", low):
         thinking = "medium"
 
     if "orchestrator" in low:
@@ -188,19 +204,14 @@ def parse_current_model(raw_model: str) -> ParsedModel:
     if "neon" in low:
         rank = 2 if thinking == "low" else 3
         return ParsedModel(raw=raw, family="neon", thinking_level=thinking, rank=rank, is_known=True)
-    if "sonnet" in low or re.search(r"\bpro\b", low):
-        return ParsedModel(raw=raw, family="sonnet_or_pro", thinking_level=thinking, rank=3, is_known=True)
-    if "haiku" in low or "lite" in low:
+    if "haiku" in low or re.search(r"\blite\b|flash[-_]lite", low):
         rank = 2 if thinking in ("high", "extra") else 1
         return ParsedModel(raw=raw, family="hydrogen_or_flash", thinking_level=thinking, rank=rank, is_known=True)
     if "hydrogen" in low or "flash" in low:
-        if thinking == "extra":
-            rank = 3
-        elif thinking in ("medium", "high"):
-            rank = 2
-        else:
-            rank = 1
+        rank = 3 if thinking == "extra" else (2 if thinking in ("medium", "high") else 1)
         return ParsedModel(raw=raw, family="hydrogen_or_flash", thinking_level=thinking, rank=rank, is_known=True)
+    if "sonnet" in low or re.search(r"\bpro\b", low):
+        return ParsedModel(raw=raw, family="sonnet_or_pro", thinking_level=thinking, rank=3, is_known=True)
 
     return ParsedModel(raw=raw, family="unknown", thinking_level=thinking, rank=0, is_known=False)
 
@@ -250,7 +261,7 @@ class ModelSwitchGate:
             if kw_hits == 0:
                 continue
             ws_hints = [str(w).lower() for w in entry.get("workspace_hints", []) if str(w).strip()]
-            ws_bonus = 2 if ws_lower and any(h in ws_lower or ws_lower in h for h in ws_hints) else 0
+            ws_bonus = 2 if ws_lower and any(ws_lower == h or (len(h) >= 4 and h in ws_lower) for h in ws_hints) else 0
             score = kw_hits * 2 + ws_bonus
             if score > best_score:
                 best_score = score
@@ -267,7 +278,7 @@ class ModelSwitchGate:
             if not isinstance(entry, dict):
                 continue
             ws_hints = [str(w).lower() for w in entry.get("workspace_hints", []) if str(w).strip()]
-            if any(h in ws_lower or ws_lower in h for h in ws_hints):
+            if any(ws_lower == h or (len(h) >= 4 and h in ws_lower) for h in ws_hints):
                 return entry
         return None
 
@@ -292,9 +303,15 @@ class ModelSwitchGate:
         domain_profile = "general_engineering"
         inferred_by_workspace_fallback = False
 
-        # 显式 L1 单点微调优先守门，避免被重型工程名误拉高
-        if _MICRO_L1_OVERRIDE_RE.search(text):
-            advice = self._orchestrator.advise_task_tier(text, files=files, page_count=page_count)
+        # 显式 L1 单点微调优先守门（仅限短指令且无高难研发信号，防收尾词吞掉重型任务）
+        _allow_micro_l1 = (
+            bool(_MICRO_L1_OVERRIDE_RE.search(text))
+            and len(text) <= 45
+            and not _HEAVY_DEV_GUARD_RE.search(text)
+        )
+        _micro_advice = self._orchestrator.advise_task_tier(text, files=files, page_count=page_count) if _allow_micro_l1 else None
+        if _allow_micro_l1 and _micro_advice is not None and str(_micro_advice.get("tier", "L1")).upper() not in ("L3", "L4"):
+            advice = _micro_advice
             tier = "L1"
             rec_model = self._orchestrator.TASK_TIER_MATRIX["L1"]["recommended_model"]
             rec_thinking = "low"
@@ -447,8 +464,21 @@ class ModelSwitchGate:
                     f"属于高配低用浪费池子。建议降档切换至 `{rec_model}`（思考档 `{rec_thinking}`）；本提醒不中断当前执行，是否切换模型由您决定。"
                 )
         elif gap == 0 and (parsed.is_orchestrator == allow_orch):
-            decision = "proceed"
-            should_stop = False
+            t_gap = _THINKING_TO_RANK.get(rec_thinking, 2) - _THINKING_TO_RANK.get(parsed.thinking_level, 2)
+            if abs(t_gap) >= 2:
+                direction = "偏低" if t_gap > 0 else "偏高"
+                if norm_mode == "strict":
+                    decision = "stop_upgrade" if t_gap > 0 else "stop_downgrade"
+                    should_stop = True
+                else:
+                    decision = "advisory"
+                    should_stop = False
+                stop_message = (
+                    f"💡 [思考档位提示] 当前 `{parsed.raw}` 与推荐 `{rec_model}` 同级，但思考档 `{parsed.thinking_level}` 较 `{rec_thinking}` {direction}，可按需调整思考档位。"
+                )
+            else:
+                decision = "proceed"
+                should_stop = False
         else:
             if norm_mode == "strict":
                 is_upgrade = gap > 0 or (gap == 0 and allow_orch and not parsed.is_orchestrator)
@@ -461,8 +491,11 @@ class ModelSwitchGate:
             else:
                 decision = "advisory"
                 should_stop = False
+                diff_desc = (
+                    f"偏低 {gap} 档" if gap > 0 else (f"偏高 {abs(gap)} 档" if gap < 0 else "编排模式不匹配")
+                )
                 stop_message = (
-                    f"💡 [轻度选模提示] 当前 `{parsed.raw}` 与最优档 `{rec_model}` (思考档 `{rec_thinking}`) 相差 1 档，不中断执行，下次可顺手切换。"
+                    f"💡 [轻度选模提示] 当前 `{parsed.raw}` 相对最优档 `{rec_model}` (思考档 `{rec_thinking}`) {diff_desc}，不中断执行，可按需切换。"
                 )
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -627,9 +660,25 @@ def build_model_switch_pre_invocation(
         workspace_name=ws_name,
         mode=mode,
     )
+    is_closing_micro = (
+        established
+        and len(last_input) <= 36
+        and bool(_SESSION_CLOSING_MICRO_RE.search(last_input))
+        and decision.recommended_tier == "L1"
+        and decision.decision in ("stop_downgrade", "advisory")
+    )
+    if is_closing_micro:
+        return {}
+
+    fast_hint = (
+        f" [快轨校准建议] 未命中历史账本，若本类任务将高频复用，可快速检索 `{decision.fast_research_query}` 后写入校准账本。"
+        if decision.needs_fast_research and decision.fast_research_query and not established
+        else ""
+    )
     if decision.should_stop:
         if established:
-            # 老会话中途不强行打断，降级为非阻断顶部提示
+            if decision.decision == "stop_downgrade" and not decision.current_is_orchestrator:
+                return {}
             soft_msg = decision.stop_message.replace("⚠️ [选模强提醒", "💡 [选模提示").replace(
                 "🛑 [选模失配停机", "💡 [选模提示"
             )
@@ -646,20 +695,25 @@ def build_model_switch_pre_invocation(
             "injectSteps": [
                 {
                     "systemMessage": {
-                        "systemMessage": f"{decision.stop_message}（请在本轮回复首行先简短向用户转述此选模提醒，再继续正常执行当前任务，换不换模型由用户决定。）",
+                        "systemMessage": f"{decision.stop_message}{fast_hint}（请在本轮回复首行先简短向用户转述此选模提醒，再继续正常执行当前任务，换不换模型由用户决定。）",
                     }
                 }
             ]
         }
     if decision.decision == "advisory" and decision.stop_message:
-        if established:
-            # 老会话中途不再重复弹出轻度/工作区兜底提示
+        cur_parsed = parse_current_model(current_model)
+        t_up = _THINKING_TO_RANK.get(decision.recommended_thinking_level, 2) - _THINKING_TO_RANK.get(cur_parsed.thinking_level, 2)
+        needs_upgrade = (not decision.current_model_unknown) and (
+            decision.recommended_rank > decision.current_rank
+            or (decision.recommended_rank == decision.current_rank and t_up >= 2)
+        )
+        if established and not needs_upgrade:
             return {}
         return {
             "injectSteps": [
                 {
                     "systemMessage": {
-                        "systemMessage": f"{decision.stop_message}（请在本轮回复首行简短转述提醒用户。）",
+                        "systemMessage": f"{decision.stop_message}{fast_hint}（请在本轮回复首行简短转述提醒用户。）",
                     }
                 }
             ]

@@ -31,7 +31,9 @@ def _load_model_catalog_data() -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         logger.debug("加载 model_catalog.json 失败: %s", exc)
 
-    override_path = Path.home() / ".gemini" / "antigravity" / "knowledge" / "private_domain_overrides.json"
+    env_home = os.environ.get("USERPROFILE") or os.environ.get("HOME")
+    base_home = Path(env_home).expanduser() if env_home else Path.home()
+    override_path = base_home / ".gemini" / "antigravity" / "knowledge" / "private_domain_overrides.json"
     try:
         if override_path.is_file():
             ov = json.loads(override_path.read_text(encoding="utf-8"))
@@ -127,8 +129,21 @@ class ModelOrchestrator:
         "陷阱判断题", "法条抠字眼", "抠字眼", "多条件推理", "多条件嵌套",
         "安规核对", "条规裁决", "并发死锁", "死锁", "竞态", "状态机死锁",
         "数学证明", "逻辑悖论", "极难推理", "两次没解", "一直报错解不出",
-        "深度反证", "严格证明",
+        "深度反证", "严格证明", "race condition", "deadlock", "memory leak", "句柄泄漏", "内存泄漏",
     )
+    _CONCEPT_QA_RE = re.compile(
+        r"^(?:什么是|解释一下?|讲讲|介绍一下?|科普一下?|简述|what\s+is|how\s+does|explain\s+(?:what|the\s+difference))",
+        re.IGNORECASE,
+    )
+    _ACTION_DEV_RE = re.compile(
+        r"(?:修复|排查|重构|改写|修改|实现|编写|优化|审计|体检|核查|重写|落盘|跑测|补单测|fix|debug|refactor|implement|audit)",
+        re.IGNORECASE,
+    )
+    _CODE_FILE_MENTION_RE = re.compile(
+        r"(?<![a-z0-9_])[\w./-]+\.(?:py|swift|ts|tsx|js|jsx|go|rs|java|cpp|cc|h|hpp|sql|kt|m|mm)\b",
+        re.IGNORECASE,
+    )
+    _CN_NUM_MAP: Dict[str, int] = {"两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
     # L1-L4 + IMG 任务分级选模矩阵 (防杀鸡用牛刀 + 低模防翻车安全网)
     TASK_TIER_MATRIX: Dict[str, Dict[str, Any]] = {
@@ -444,11 +459,23 @@ class ModelOrchestrator:
             1 for f in file_list
             if f.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"))
         )
+        if file_count == 0:
+            cn_nums = [
+                self._CN_NUM_MAP[m]
+                for m in re.findall(r"([两二三四五六七八九十])\s*[个份套本篇]?\s*(?:文件|文档|表格|合同|标书|模块|材料|周报|报告)", p_lower)
+                if m in self._CN_NUM_MAP
+            ]
+            if cn_nums:
+                file_count = max(cn_nums)
         zip_count = sum(1 for f in file_list if f.endswith((".zip", ".rar", ".7z")))
         code_count = sum(
             1 for f in file_list
-            if f.endswith((".py", ".ts", ".js", ".tsx", ".jsx", ".go", ".rs", ".java"))
+            if f.endswith((".py", ".swift", ".ts", ".js", ".tsx", ".jsx", ".go", ".rs", ".java", ".cpp", ".h"))
         )
+        mentioned_code = set(self._CODE_FILE_MENTION_RE.findall(p_lower))
+        if mentioned_code:
+            code_count = max(code_count, len(mentioned_code))
+            file_count = max(file_count, code_count)
 
         multi_step_dependency = file_count >= 5 or any(
             w in p_lower
@@ -465,12 +492,26 @@ class ModelOrchestrator:
                 "梳理结构", "陷阱", "多条件", "推理", "抠字眼", "重铸", "ppt", "slides", "executive",
             )
         )
-        single_page_form_guard = any(m in p_lower for m in self.SINGLE_PAGE_FORM_MARKERS) or any(
-            w in p_lower
-            for w in (
-                "登记表", "入场表", "申请表", "表格里", "抄进", "手写名", "手写签名",
-                "签字", "填进", "单页", "手写", "留位置", "留空", "检讨", "整改",
+        _is_code_ctx = code_count > 0 or any(
+            w in p_lower for w in ("代码", "函数", "模块", "接口", "线程", "堆栈", "异常", "pytest", "swift", "python")
+        )
+        _explicit_form = any(m in p_lower for m in self.SINGLE_PAGE_FORM_MARKERS)
+        single_page_form_guard = _explicit_form or (
+            not _is_code_ctx
+            and any(
+                w in p_lower
+                for w in (
+                    "登记表", "入场表", "申请表", "表格里", "抄进", "手写名", "手写签名",
+                    "签字", "填进", "单页", "手写", "留位置", "留空", "检讨", "整改",
+                )
             )
+        )
+        concept_qa_signal = (
+            bool(self._CONCEPT_QA_RE.search(raw.strip()))
+            and not bool(self._ACTION_DEV_RE.search(p_lower))
+            and code_count == 0
+            and estimated_pages < 15
+            and file_count < 3
         )
         image_editing_signal = (
             any(
@@ -532,6 +573,7 @@ class ModelOrchestrator:
             "daily_quick_signal": daily_quick_signal,
             "single_file_coding_signal": single_file_coding_signal,
             "extra_reasoning_signal": extra_reasoning_signal,
+            "concept_qa_signal": concept_qa_signal,
         }
 
     @classmethod
@@ -695,12 +737,17 @@ class ModelOrchestrator:
 
         tier_scores = {t: round(v, 3) for t, v in tier_scores.items()}
 
-        if l4_hits:
+        if phys.get("concept_qa_signal"):
+            tier_code = "L1"
+            matched = ["概念问答防误拉高"]
+            routing_basis = "physical_feature"
+            routing_confidence = 0.9
+        elif l4_hits:
             tier_code = "L4"
             matched = l4_hits
             routing_basis = "keyword_exact"
             routing_confidence = round(min(0.99, 0.85 + 0.05 * len(matched) + 0.1 * semantic_scores.get("L4", 0.0)), 3)
-        elif img_hits and not has_form_doc_override:
+        elif img_hits and not has_form_doc_override and not l3_hits:
             tier_code = "IMG"
             matched = img_hits
             routing_basis = "keyword_exact"
