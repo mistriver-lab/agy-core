@@ -82,12 +82,18 @@ _DESIGN_SPEC_RE = re.compile(
 
 _WEB_OFFLOAD_EXCLUDE_RE = re.compile(r"(?:接外脑球|收外脑方案|按外脑|落地外脑)", re.IGNORECASE)
 
+_Z_AXIS_CI_VERSION_EXCLUDE_RE = re.compile(
+    r"^\s*(?:查下?|看下?|看一下)?\s*(?:CI|GitHub\s*Actions|流水线|构建状态|改版本(?:号)?|升版本(?:号)?|bump\s*version|打\s*tag|发版|commit|提交一下|跑一下?测试)\b",
+    re.IGNORECASE,
+)
+
 _WEB_OFFLOAD_RE = re.compile(
     r"(?:"
     r"(?:(?:[2-9]\d|\d{3,})\s*页|超长(?:文档|PDF|标书|规范|合同)|几十页|百页).*(?:拆解|提取|梳理|总结|清单|分析|研读)"
     r"|(?:预?拆解|提取|梳理).*(?:(?:[2-9]\d|\d{3,})\s*页|超长(?:文档|PDF|标书|规范|合同)|几十页|百页)"
     r"|翻(?:一下|一翻)?.*(?:旧章|旧稿|前\s*\d+\s*章|前面.*章)|核对.*(?:伏笔|时间线)|卡文.*(?:反转|脑暴)|(?:高自由度|放飞).*(?:细纲|脑暴|文风)"
     r"|全局架构体检|全库.*(?:体检|评级|诊断)|架构体检(?:与|和)?评级|跨多?文件.*(?:疑难|会诊|排错)|先别改代码.*(?:体检|诊断|方案)"
+    r"|日志排查|排查日志|分析日志|为什么慢|变慢|卡顿|掉帧|闪退|崩溃|内存泄漏|连续卡壳|卡壳|跨文件重构|打包喂外脑"
     r")",
     re.IGNORECASE,
 )
@@ -139,6 +145,8 @@ _PLAN_MODE_RE = re.compile(
 def _matches_web_offload(text: str) -> bool:
     """判别是否命中 Z 轴外脑分流（高置信显式词 / 禁写深度分析 / 广度x深度口语化双槽位）。"""
     if not text or _WEB_OFFLOAD_EXCLUDE_RE.search(text):
+        return False
+    if _Z_AXIS_CI_VERSION_EXCLUDE_RE.search(text) and "打包喂外脑" not in text:
         return False
     if _WEB_OFFLOAD_RE.search(text):
         return True
@@ -335,10 +343,10 @@ class HarnessNecessityGate:
                 recommended_tool="agy-web-mcp",
                 recommended_skill="agy-os",
                 advisory_text=_build_advisory(
-                    "检测到高读低写/超长上下文/重脑暴任务",
-                    "可优先外包给走独立 PRO/AI Studio 额度的 Gemini 网页外脑(agy-web-mcp)只读分析并出补丁/方案，本窗口仅“接外脑球”轻量审查落盘验绿",
+                    "[Z-AXIS HINT] 检测到高读低写/疑难会诊/日志排查/跨文件重构信号",
+                    "可先执行 `python -m tools.agy_web_mcp.pack_for_web --root . --paths <目标...> --desktop` 单包投递至 `桌面/外脑投递箱/` 交由 Gemini 网页外脑出补丁/方案，本窗口仅“接外脑球”切片轻审落盘验绿",
                 ),
-                user_markdown="🌐 **可选外脑分流**：此类高读/长上下文/重脑暴活可先交 Gemini 网页外脑（`agy-web-mcp`）省本地额度，分析完回本窗口说 **“接外脑球”** 轻量审查落盘验收。",
+                user_markdown="🌐 **[Z-AXIS HINT] 可选外脑分流**：此类高读/日志排查/跨文件会诊活可先打包喂 Gemini 网页外脑（`agy-web-mcp` / `pack_for_web --desktop`）省本地额度，分析完回本窗口说 **“接外脑球”** 轻量审查落盘验收。",
             )
 
         if not _WEB_OFFLOAD_EXCLUDE_RE.search(text) and _PLAN_MODE_RE.search(text):

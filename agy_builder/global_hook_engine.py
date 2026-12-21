@@ -130,12 +130,37 @@ _ALL_SOFT_WARN_FLAGS = (
     "image_read_warn",
     "heavy_readonly_warn",
     "large_source_read_warn",
+    "large_file_repeat_warn",
     "cache_drop_warn",
     "idle_cache_expiry_warn",
     "model_switch_warn",
     "web_offload_mid_session_warn",
 )
-BUDGET_WARN_STATE_VERSION = 5
+BUDGET_WARN_STATE_VERSION = 6
+
+Z_AXIS_LARGE_FILE_LINES = 1000
+Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD = 3
+_MAX_TRACKED_SOURCE_READ_COUNTS = 64
+_Z_AXIS_SOURCE_EXTS = (
+    ".py", ".swift", ".ts", ".tsx", ".js", ".jsx",
+    ".go", ".rs", ".java", ".kt", ".cs", ".cpp", ".c", ".h", ".m", ".mm",
+)
+
+
+def _count_source_file_lines_fast(raw_path: str) -> int:
+    """快速统计本地源码文件行数（仅在连读达阈值时触发一次 O(N) 字节换行扫描）。"""
+    if not raw_path:
+        return 0
+    try:
+        if not os.path.isfile(raw_path):
+            return 0
+        with open(raw_path, "rb") as fh:
+            data = fh.read()
+        if not data:
+            return 0
+        return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+    except OSError:
+        return 0
 
 def _unquote_arg(val: Any) -> str:
     """解包 transcript 中可能被 JSON 二次引号包裹的字符串参数。"""
@@ -446,6 +471,11 @@ class SessionBudgetProber:
         last_api_context_tokens_k: float = float(acc.get("last_api_context_tokens_k", 0.0) or 0.0)
         model_switch_count: int = int(acc.get("model_switch_count", 0) or 0)
         large_source_read_hit: Optional[Dict[str, Any]] = acc.get("large_source_read_hit")
+        large_file_repeat_hit: Optional[Dict[str, Any]] = acc.get("large_file_repeat_hit")
+        source_read_counts_raw = acc.get("source_read_counts")
+        source_read_counts: Dict[str, int] = (
+            dict(source_read_counts_raw) if isinstance(source_read_counts_raw, dict) else {}
+        )
         parsed_entries: List[Dict[str, Any]] = []
         planner_tool_entry_indices: List[int] = []
 
@@ -558,6 +588,25 @@ class SessionBudgetProber:
                                 rf_key = _normalize_read_file_key(tc_name, tc_args)
                                 if rf_key:
                                     distinct_read_files.add(rf_key)
+                            if tc_name in ("read_file", "view_file"):
+                                raw_src_path = _extract_tool_path(tc_args)
+                                if raw_src_path:
+                                    norm_src = raw_src_path.replace("\\", "/").lower()
+                                    if norm_src.endswith(_Z_AXIS_SOURCE_EXTS):
+                                        if norm_src in source_read_counts or len(source_read_counts) < _MAX_TRACKED_SOURCE_READ_COUNTS:
+                                            new_cnt = int(source_read_counts.get(norm_src, 0) or 0) + 1
+                                            source_read_counts[norm_src] = new_cnt
+                                            if (
+                                                large_file_repeat_hit is None
+                                                and new_cnt >= Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD
+                                            ):
+                                                line_cnt = _count_source_file_lines_fast(raw_src_path)
+                                                if line_cnt > Z_AXIS_LARGE_FILE_LINES:
+                                                    large_file_repeat_hit = {
+                                                        "path": raw_src_path,
+                                                        "lines": line_cnt,
+                                                        "count": new_cnt,
+                                                    }
                         else:
                             readonly_streak = 0
                             if _is_write_tool_call(tc_name):
@@ -674,6 +723,8 @@ class SessionBudgetProber:
         acc["last_api_context_tokens_k"] = last_api_context_tokens_k
         acc["model_switch_count"] = model_switch_count
         acc["large_source_read_hit"] = large_source_read_hit
+        acc["large_file_repeat_hit"] = large_file_repeat_hit
+        acc["source_read_counts"] = source_read_counts
 
     def probe_session(
         self,
@@ -709,6 +760,7 @@ class SessionBudgetProber:
                 "write_tool_calls": 0,
                 "distinct_read_files_count": 0,
                 "active_model": "",                "large_source_read_hit": None,
+                "large_file_repeat_hit": None,
                 "single_tool_turn_ratio": 0.0,
                 "cache_expiry_gaps_over_60s": 0,
                 "cache_drop_events": 0,
@@ -741,6 +793,8 @@ class SessionBudgetProber:
             "distinct_read_files": [],
             "active_model": "",
             "large_source_read_hit": None,
+            "large_file_repeat_hit": None,
+            "source_read_counts": {},
             "planner_tool_turns": 0,
             "single_tool_turns": 0,
             "cache_expiry_gaps_over_60s": 0,
@@ -855,6 +909,7 @@ class SessionBudgetProber:
         distinct_read_files_count = len(distinct_read_files_raw) if isinstance(distinct_read_files_raw, list) else 0
         active_model = str(acc.get("active_model", "") or "")
         large_source_read_hit = acc.get("large_source_read_hit")
+        large_file_repeat_hit = acc.get("large_file_repeat_hit")
         planner_tool_turns = int(acc.get("planner_tool_turns", 0) or 0)
         single_tool_turns = int(acc.get("single_tool_turns", 0) or 0)
         cache_expiry_gaps_over_60s = int(acc.get("cache_expiry_gaps_over_60s", 0) or 0)
@@ -927,6 +982,7 @@ class SessionBudgetProber:
             "distinct_read_files_count": distinct_read_files_count,
             "active_model": active_model,
             "large_source_read_hit": large_source_read_hit,
+            "large_file_repeat_hit": large_file_repeat_hit,
             "single_tool_turn_ratio": single_tool_turn_ratio,
             "cache_expiry_gaps_over_60s": cache_expiry_gaps_over_60s,
             "cache_drop_events": cache_drop_events,
@@ -1221,6 +1277,20 @@ def handle_post_invocation(
         sys_parts.append(
             f"📏 【AGY-OS 源码精读提醒 (SPEC-34)】检测到对超 {LARGE_SOURCE_LINE_THRESHOLD} 行源码 `{hit_name}`（约 {hit_lines} 行）"
             "发起了无 `StartLine`/`EndLine` 整读。本提醒不中断执行，后续请先用 `git grep -n` 或 `agy.inspect_code_outlines` 定位行号再分段精读。"
+        )
+
+    repeat_hit = session_info.get("large_file_repeat_hit")
+    if isinstance(repeat_hit, dict) and repeat_hit.get("path") and "large_file_repeat_warn" not in warned_flags:
+        warned_flags.append("large_file_repeat_warn")
+        state_dirty = True
+        rep_name = os.path.basename(str(repeat_hit["path"]).replace("\\", "/")) or str(repeat_hit["path"])
+        rep_lines = repeat_hit.get("lines", f">{Z_AXIS_LARGE_FILE_LINES}")
+        rep_cnt = int(repeat_hit.get("count", Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD) or Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD)
+        sys_parts.append(
+            f"🌐 [Z-AXIS GATE] 检测到本活跃段对超 {Z_AXIS_LARGE_FILE_LINES} 行大文件 `{rep_name}`（约 {rep_lines} 行）"
+            f"已连续 `read_file` {rep_cnt} 次。本提醒不阻断执行，建议改用 "
+            "`python -m tools.agy_web_mcp.pack_for_web --root . --paths <目标...> --desktop` 生成单包投递至 `桌面/外脑投递箱/` "
+            "交网页外脑出 `code_patch`，再由本窗口切片轻审落盘。"
         )
 
     cache_drops = int(session_info.get("cache_drop_events", 0) or 0)
