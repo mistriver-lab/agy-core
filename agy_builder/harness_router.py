@@ -190,7 +190,7 @@ def _build_advisory(headline: str, suggestion: str) -> str:
 class HarnessNecessityGate:
     """两级结构必要性漏斗：先一票否决放行，再检验结构门槛。"""
 
-    def evaluate(self, user_input: Any) -> HarnessDecision:
+    def evaluate(self, user_input: Any, policy: Optional[Dict[str, Any]] = None) -> HarnessDecision:
         """评估用户输入是否真正需要高阶 Antigravity Harness 能力。"""
         text = str(user_input or "").strip()
         if len(text) < 4:
@@ -203,7 +203,21 @@ class HarnessNecessityGate:
         if is_conceptual_question:
             return HarnessDecision(reason="conceptual_question_fast_exit")
 
-        is_web_offload_candidate = _matches_web_offload(text)
+        z_cfg = policy.get("z_axis") if isinstance(policy, dict) and isinstance(policy.get("z_axis"), dict) else {}
+        z_enabled = bool(z_cfg.get("enabled", True))
+        z_excluded = False
+        z_extra_hit = False
+        if z_enabled and not _WEB_OFFLOAD_EXCLUDE_RE.search(text):
+            text_l = text.lower()
+            excl_kw = z_cfg.get("exclude_keywords")
+            if isinstance(excl_kw, list):
+                z_excluded = any(str(k).strip().lower() in text_l for k in excl_kw if str(k).strip())
+            if not z_excluded:
+                extra_kw = z_cfg.get("extra_keywords")
+                if isinstance(extra_kw, list):
+                    z_extra_hit = any(str(k).strip().lower() in text_l for k in extra_kw if str(k).strip())
+
+        is_web_offload_candidate = z_enabled and not z_excluded and (z_extra_hit or _matches_web_offload(text))
         has_high_order_signal = is_web_offload_candidate or any(
             rx.search(text)
             for rx in (_BATCH_TARGET_RE, _SWARM_RE, _TEAMWORK_RE, _BOOST_RE, _GOAL_RE, _GRILL_RE, _DESIGN_SPEC_RE)
@@ -381,13 +395,14 @@ def build_pre_invocation_response(payload: Any) -> Dict[str, Any]:
     if inv_num > 1:
         return {}
 
-    from .global_hook_engine import is_subagent_environment
+    from .global_hook_engine import _resolve_payload_workspace, is_subagent_environment, load_hook_policy
 
     if is_subagent_environment():
         return {}
 
     last_input = str(payload.get("lastUserInput", "") or "")
-    decision = HarnessNecessityGate().evaluate(last_input)
+    policy = load_hook_policy(_resolve_payload_workspace(payload))
+    decision = HarnessNecessityGate().evaluate(last_input, policy=policy)
     if decision.action == "none" or not decision.advisory_text:
         return {}
 

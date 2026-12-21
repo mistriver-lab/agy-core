@@ -147,6 +147,58 @@ _Z_AXIS_SOURCE_EXTS = (
 )
 
 
+def load_hook_policy(workspace_path: Optional[Any]) -> Dict[str, Any]:
+    """读取子项目声明式 `.agents/hook_policy.json`（缺省或异常时 Fail-Open 返回空字典）。"""
+    if not workspace_path:
+        return {}
+    try:
+        ws = Path(str(workspace_path)).resolve()
+        policy_file = ws / ".agents" / "hook_policy.json"
+        if not policy_file.is_file():
+            return {}
+        raw = json.loads(policy_file.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _resolve_payload_workspace(payload: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not isinstance(payload, dict):
+        return None
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths:
+        first = str(ws_paths[0] or "").strip()
+        if first:
+            return first
+    single = str(payload.get("workspacePath") or "").strip()
+    return single or None
+
+
+def _resolve_z_axis_runtime_cfg(policy: Optional[Dict[str, Any]]) -> Tuple[bool, int, int, Tuple[str, ...]]:
+    """解析 Z 轴大文件连读哨兵的运行时策略，缺省回退全局默认常量。"""
+    z_cfg = policy.get("z_axis") if isinstance(policy, dict) and isinstance(policy.get("z_axis"), dict) else {}
+    enabled = bool(z_cfg.get("enabled", True))
+    try:
+        line_limit = max(1, int(z_cfg.get("large_file_lines", Z_AXIS_LARGE_FILE_LINES)))
+    except (TypeError, ValueError):
+        line_limit = Z_AXIS_LARGE_FILE_LINES
+    try:
+        repeat_limit = max(1, int(z_cfg.get("repeat_read_threshold", Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD)))
+    except (TypeError, ValueError):
+        repeat_limit = Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD
+    raw_exts = z_cfg.get("source_exts")
+    if isinstance(raw_exts, list) and raw_exts:
+        cleaned = tuple(
+            (e if e.startswith(".") else f".{e}").lower()
+            for e in (str(x).strip() for x in raw_exts)
+            if e
+        )
+        exts = cleaned or _Z_AXIS_SOURCE_EXTS
+    else:
+        exts = _Z_AXIS_SOURCE_EXTS
+    return enabled, line_limit, repeat_limit, exts
+
+
 def _count_source_file_lines_fast(raw_path: str) -> int:
     """快速统计本地源码文件行数（仅在连读达阈值时触发一次 O(N) 字节换行扫描）。"""
     if not raw_path:
@@ -440,6 +492,7 @@ class SessionBudgetProber:
         raw_lines: List[bytes],
         acc: Dict[str, Any],
         is_full_active_scan: bool = True,
+        z_axis_cfg: Optional[Tuple[bool, int, int, Tuple[str, ...]]] = None,
     ) -> None:
         """单遍扫描增量轨迹行，同步更新 token 估算与各项运行时指标。"""
         seen_plan_prefixes = set(acc.get("seen_plan_prefixes") or [])
@@ -469,6 +522,11 @@ class SessionBudgetProber:
         idle_cache_expiry_events: int = int(acc.get("idle_cache_expiry_events", 0) or 0)
         idle_cache_expiry_fresh_tokens: int = int(acc.get("idle_cache_expiry_fresh_tokens", 0) or 0)
         last_api_context_tokens_k: float = float(acc.get("last_api_context_tokens_k", 0.0) or 0.0)
+        z_enabled, z_line_limit, z_repeat_limit, z_exts = (
+            z_axis_cfg
+            if z_axis_cfg is not None
+            else (True, Z_AXIS_LARGE_FILE_LINES, Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD, _Z_AXIS_SOURCE_EXTS)
+        )
         model_switch_count: int = int(acc.get("model_switch_count", 0) or 0)
         large_source_read_hit: Optional[Dict[str, Any]] = acc.get("large_source_read_hit")
         large_file_repeat_hit: Optional[Dict[str, Any]] = acc.get("large_file_repeat_hit")
@@ -588,24 +646,25 @@ class SessionBudgetProber:
                                 rf_key = _normalize_read_file_key(tc_name, tc_args)
                                 if rf_key:
                                     distinct_read_files.add(rf_key)
-                            if tc_name in ("read_file", "view_file"):
+                            if z_enabled and tc_name in ("read_file", "view_file"):
                                 raw_src_path = _extract_tool_path(tc_args)
                                 if raw_src_path:
                                     norm_src = raw_src_path.replace("\\", "/").lower()
-                                    if norm_src.endswith(_Z_AXIS_SOURCE_EXTS):
+                                    if norm_src.endswith(z_exts):
                                         if norm_src in source_read_counts or len(source_read_counts) < _MAX_TRACKED_SOURCE_READ_COUNTS:
                                             new_cnt = int(source_read_counts.get(norm_src, 0) or 0) + 1
                                             source_read_counts[norm_src] = new_cnt
                                             if (
                                                 large_file_repeat_hit is None
-                                                and new_cnt >= Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD
+                                                and new_cnt >= z_repeat_limit
                                             ):
                                                 line_cnt = _count_source_file_lines_fast(raw_src_path)
-                                                if line_cnt > Z_AXIS_LARGE_FILE_LINES:
+                                                if line_cnt > z_line_limit:
                                                     large_file_repeat_hit = {
                                                         "path": raw_src_path,
                                                         "lines": line_cnt,
                                                         "count": new_cnt,
+                                                        "threshold_lines": z_line_limit,
                                                     }
                         else:
                             readonly_streak = 0
@@ -732,6 +791,7 @@ class SessionBudgetProber:
         step_idx: Optional[int] = None,
         transcript_path_override: Optional[str] = None,
         state_dir: Optional[Path] = None,
+        z_axis_policy: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         cid = conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         parsed_step_idx = 0
@@ -861,6 +921,7 @@ class SessionBudgetProber:
                                     delta_bytes.splitlines(),
                                     acc,
                                     is_full_active_scan=False,
+                                    z_axis_cfg=_resolve_z_axis_runtime_cfg(z_axis_policy),
                                 )
                                 checkpoint_sig = str(saved.get("checkpoint_sig", "cp:0:0"))
                                 checkpoint_reset = bool(saved.get("checkpoint_reset", False))
@@ -877,6 +938,7 @@ class SessionBudgetProber:
                             active_compact.splitlines(),
                             acc,
                             is_full_active_scan=True,
+                            z_axis_cfg=_resolve_z_axis_runtime_cfg(z_axis_policy),
                         )
 
                 if state_dir is not None and (not can_delta or file_size != saved.get("last_scan_offset")):
@@ -1215,11 +1277,14 @@ def handle_post_invocation(
         except OSError as exc:
             logger.debug("PostInvocation 读取轨迹异常 [%s]: %s", t_path, exc)
 
+    hook_policy = load_hook_policy(_resolve_payload_workspace(payload))
+    z_enabled, z_line_limit, z_repeat_limit, _ = _resolve_z_axis_runtime_cfg(hook_policy)
     session_info = prober.probe_session(
         conv_id,
         step_idx=parsed_step_idx,
         transcript_path_override=transcript_path_str,
         state_dir=effective_state_dir,
+        z_axis_policy=hook_policy,
     )
     checkpoint_sig = str(session_info.get("_checkpoint_sig", "no_file"))
     file_size = int(session_info.get("_file_size", 0) or 0)
@@ -1280,14 +1345,15 @@ def handle_post_invocation(
         )
 
     repeat_hit = session_info.get("large_file_repeat_hit")
-    if isinstance(repeat_hit, dict) and repeat_hit.get("path") and "large_file_repeat_warn" not in warned_flags:
+    if z_enabled and isinstance(repeat_hit, dict) and repeat_hit.get("path") and "large_file_repeat_warn" not in warned_flags:
         warned_flags.append("large_file_repeat_warn")
         state_dirty = True
         rep_name = os.path.basename(str(repeat_hit["path"]).replace("\\", "/")) or str(repeat_hit["path"])
-        rep_lines = repeat_hit.get("lines", f">{Z_AXIS_LARGE_FILE_LINES}")
-        rep_cnt = int(repeat_hit.get("count", Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD) or Z_AXIS_LARGE_FILE_REPEAT_READ_THRESHOLD)
+        rep_line_limit = int(repeat_hit.get("threshold_lines", z_line_limit) or z_line_limit)
+        rep_lines = repeat_hit.get("lines", f">{rep_line_limit}")
+        rep_cnt = int(repeat_hit.get("count", z_repeat_limit) or z_repeat_limit)
         sys_parts.append(
-            f"🌐 [Z-AXIS GATE] 检测到本活跃段对超 {Z_AXIS_LARGE_FILE_LINES} 行大文件 `{rep_name}`（约 {rep_lines} 行）"
+            f"🌐 [Z-AXIS GATE] 检测到本活跃段对超 {rep_line_limit} 行大文件 `{rep_name}`（约 {rep_lines} 行）"
             f"已连续 `read_file` {rep_cnt} 次。本提醒不阻断执行，建议改用 "
             "`python -m tools.agy_web_mcp.pack_for_web --root . --paths <目标...> --desktop` 生成单包投递至 `桌面/外脑投递箱/` "
             "交网页外脑出 `code_patch`，再由本窗口切片轻审落盘。"
@@ -2382,6 +2448,15 @@ def handle_session_start(payload: Dict[str, Any]) -> Dict[str, Any]:
     lease_hint = _format_web_advisor_lease_hint(cur_cid)
     if lease_hint:
         alert_lines.append(lease_hint)
+
+    policy_ws = target_ws or (Path(workspace_paths[0]).resolve() if workspace_paths else None)
+    ss_policy = load_hook_policy(policy_ws).get("session_start")
+    if isinstance(ss_policy, dict):
+        raw_must_read = ss_policy.get("must_read")
+        if isinstance(raw_must_read, list):
+            clean_reads = [str(x).strip() for x in raw_must_read if str(x).strip()][:6]
+            if clean_reads:
+                alert_lines.append(f"📖 [开工必读] {', '.join(clean_reads)}")
 
     alert_block = "\n".join(alert_lines)
     mem_block = ""
