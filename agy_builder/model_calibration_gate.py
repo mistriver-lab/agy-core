@@ -93,7 +93,7 @@ def _build_fast_research_query(text: str) -> str:
     if len(compact) > 50 and (seq_hits >= 2 or not has_tech_token):
         return ""
     snippet = compact[:40].strip()
-    return f"Google Antigravity Gemini 4 Neon Hydrogen Carbon best model for {snippet}"
+    return f"Google Antigravity Gemini 4 Neon Helium Carbon best model for {snippet}"
 
 
 def _resolve_home() -> Path:
@@ -256,10 +256,10 @@ def parse_current_model(raw_model: str) -> ParsedModel:
         return ParsedModel(raw=raw, family="neon", thinking_level=thinking, rank=rank, is_known=True)
     if "haiku" in low or re.search(r"\blite\b|flash[-_]lite", low):
         rank = 2 if thinking in ("high", "extra") else 1
-        return ParsedModel(raw=raw, family="hydrogen_or_flash", thinking_level=thinking, rank=rank, is_known=True)
-    if "hydrogen" in low or "flash" in low:
+        return ParsedModel(raw=raw, family="helium_or_flash", thinking_level=thinking, rank=rank, is_known=True)
+    if "helium" in low or "hydrogen" in low or "flash" in low:
         rank = 3 if thinking == "extra" else (2 if thinking in ("medium", "high") else 1)
-        return ParsedModel(raw=raw, family="hydrogen_or_flash", thinking_level=thinking, rank=rank, is_known=True)
+        return ParsedModel(raw=raw, family="helium_or_flash", thinking_level=thinking, rank=rank, is_known=True)
     if "sonnet" in low or re.search(r"\bpro\b", low):
         return ParsedModel(raw=raw, family="sonnet_or_pro", thinking_level=thinking, rank=3, is_known=True)
 
@@ -371,14 +371,14 @@ class ModelSwitchGate:
             evidence_sources.append(
                 {
                     "source_level": "A_official",
-                    "evidence": "docs/models.md + TASK_TIER_MATRIX L1: 改字/微调固定使用 Hydrogen Low，禁开高阶/Orchestrator。",
+                    "evidence": "docs/models.md + TASK_TIER_MATRIX L1: 改字/微调固定使用 Helium Low，禁开高阶/Orchestrator。",
                 }
             )
         else:
             matched_entry = self._match_registry(text_lower, workspace_name, entries)
             if matched_entry is not None:
                 tier = str(matched_entry.get("tier", "L2")).upper()
-                rec_model = str(matched_entry.get("recommended_model", "Gemini 4 Hydrogen (Medium)"))
+                rec_model = str(matched_entry.get("recommended_model", "Gemini 4 Helium (Medium)"))
                 rec_thinking = str(matched_entry.get("thinking_level", "medium")).lower()
                 allow_orch = bool(matched_entry.get("allow_orchestrator", tier == "L4"))
                 domain_profile = str(matched_entry.get("domain_profile", "calibrated_entry"))
@@ -392,7 +392,7 @@ class ModelSwitchGate:
             else:
                 advice = self._orchestrator.advise_task_tier(text, files=files, page_count=page_count)
                 tier = str(advice.get("tier", "L1")).upper()
-                rec_model = str(advice.get("recommended_model", "Gemini 4 Hydrogen (Low)"))
+                rec_model = str(advice.get("recommended_model", "Gemini 4 Helium (Low)"))
                 rec_thinking = str(advice.get("thinking_level", "low")).lower()
                 allow_orch = bool(advice.get("allow_orchestrator", False))
                 confidence = float(advice.get("routing_confidence", 0.5) or 0.5)

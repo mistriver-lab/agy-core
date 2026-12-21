@@ -57,8 +57,13 @@ def test_parse_current_model_boundaries_and_flash_pro():
     p_slow = parse_current_model("Gemini 4 Neon (Workflow)")
     assert p_slow.thinking_level == "medium"
     p_flash = parse_current_model("Gemini 4 Flash (Pro Plan)")
-    assert p_flash.family == "hydrogen_or_flash"
+    assert p_flash.family == "helium_or_flash"
     assert p_flash.rank == 2
+    p_helium = parse_current_model("Gemini Helium (Medium)")
+    assert p_helium.is_known is True
+    assert p_helium.family == "helium_or_flash"
+    assert p_helium.thinking_level == "medium"
+    assert p_helium.rank == 2
 
 
 def test_same_rank_thinking_gap_triggers_advisory(tmp_path: Path):

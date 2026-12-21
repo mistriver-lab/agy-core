@@ -94,7 +94,7 @@ def test_advise_task_tier_l2_penalty_notice_anti_overkill():
     assert intent_res["tier_advice"]["tier"] == "L2"
     report = orchestrator.format_report(intent_res)
     assert "Gemini 4 四级选模与防翻车辅助建议" in report
-    assert "Gemini 4 Hydrogen (Medium)" in report
+    assert "Gemini 4 Helium (Medium)" in report
 
 
 def test_advise_task_tier_l1_l3_l4_and_img():
@@ -365,11 +365,11 @@ def test_advise_for_app_shared_substrate_facade():
 
 
 def test_client_model_alias_map_and_ui_equivalent():
-    """验证选模规则内部代号(Hydrogen/Neon/Carbon)与客户端UI实际模型名对照表"""
+    """验证选模规则内部代号(Helium/Neon/Carbon)与客户端UI实际模型名对照表"""
     from agy_builder.model_orchestrator import advise_for_app
 
     alias_map = ModelOrchestrator.get_client_model_alias_map()
-    for key in ("Hydrogen", "Neon", "Carbon", "Orchestrator", "Nano Banana"):
+    for key in ("Helium", "Neon", "Carbon", "Orchestrator", "Nano Banana"):
         assert key in alias_map, f"缺少模型代号映射: {key}"
         assert alias_map[key].get("ui_names"), f"{key} 缺少客户端实际显示名列表"
     assert "Argon" not in alias_map

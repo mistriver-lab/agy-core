@@ -58,12 +58,12 @@
         "wx."
       ],
       "tier": "L2",
-      "recommended_model": "Gemini 4 Hydrogen (Medium)",
+      "recommended_model": "Gemini 4 Helium (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
       "evidence": "",
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-21"
     },
     {
       "task_id": "office_form_micro",
@@ -79,12 +79,12 @@
         "单页通知单"
       ],
       "tier": "L2",
-      "recommended_model": "Gemini 4 Hydrogen (Medium)",
+      "recommended_model": "Gemini 4 Helium (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
       "evidence": "",
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-21"
     },
     {
       "task_id": "tender_audit_compliance",
@@ -120,12 +120,12 @@
         "压图"
       ],
       "tier": "L1",
-      "recommended_model": "Gemini 4 Hydrogen (Low)",
+      "recommended_model": "Gemini 4 Helium (Low)",
       "thinking_level": "low",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
       "evidence": "",
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-21"
     },
     {
       "task_id": "concurrency_deadlock_reasoning",

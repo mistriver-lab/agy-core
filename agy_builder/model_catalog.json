@@ -1,9 +1,9 @@
 {
   "version": "1.0",
   "models": {
-    "G4_HYDROGEN_LOW": "Gemini 4 Hydrogen (Low)",
-    "G4_HYDROGEN_MED": "Gemini 4 Hydrogen (Medium)",
-    "G4_HYDROGEN_EXTRA": "Gemini 4 Hydrogen (Extra)",
+    "G4_HELIUM_LOW": "Gemini 4 Helium (Low)",
+    "G4_HELIUM_MED": "Gemini 4 Helium (Medium)",
+    "G4_HELIUM_EXTRA": "Gemini 4 Helium (Extra)",
     "G4_NEON_MED": "Gemini 4 Neon (Medium)",
     "G4_NEON_HIGH": "Gemini 4 Neon (High / Extra)",
     "G4_CARBON_MED": "Gemini 4 Carbon (Medium)",

@@ -69,9 +69,13 @@ class ModelType:
     # Active catalog models
     CLAUDE_SONNET_55 = _CATALOG_MODELS.get("CLAUDE_SONNET_55", "Claude Sonnet 5.5 (thinking)")
     CLAUDE_OPUS_55 = _CATALOG_MODELS.get("CLAUDE_OPUS_55", "Claude Opus 5.5 (thinking)")
-    G4_HYDROGEN_LOW = _CATALOG_MODELS.get("G4_HYDROGEN_LOW", "Gemini 4 Hydrogen (Low)")
-    G4_HYDROGEN_MED = _CATALOG_MODELS.get("G4_HYDROGEN_MED", "Gemini 4 Hydrogen (Medium)")
-    G4_HYDROGEN_EXTRA = _CATALOG_MODELS.get("G4_HYDROGEN_EXTRA", "Gemini 4 Hydrogen (Extra)")
+    G4_HELIUM_LOW = _CATALOG_MODELS.get("G4_HELIUM_LOW", "Gemini 4 Helium (Low)")
+    G4_HELIUM_MED = _CATALOG_MODELS.get("G4_HELIUM_MED", "Gemini 4 Helium (Medium)")
+    G4_HELIUM_EXTRA = _CATALOG_MODELS.get("G4_HELIUM_EXTRA", "Gemini 4 Helium (Extra)")
+    # Legacy aliases preserved for backward-compatibility (Hydrogen 已退役)
+    G4_HYDROGEN_LOW = G4_HELIUM_LOW
+    G4_HYDROGEN_MED = G4_HELIUM_MED
+    G4_HYDROGEN_EXTRA = G4_HELIUM_EXTRA
     G4_NEON_MED = _CATALOG_MODELS.get("G4_NEON_MED", "Gemini 4 Neon (Medium)")
     G4_NEON_HIGH = _CATALOG_MODELS.get("G4_NEON_HIGH", "Gemini 4 Neon (High / Extra)")
     G4_CARBON_MED = _CATALOG_MODELS.get("G4_CARBON_MED", "Gemini 4 Carbon (Medium)")
@@ -90,7 +94,7 @@ class ModelOrchestrator:
         "low": {
             "label": "Low（低思考 · 秒回省额）",
             "cli_effort": "low",
-            "default_models": "Gemini 4 Hydrogen (Low) / Antigravity image-generator (Nano Banana)",
+            "default_models": "Gemini 4 Helium (Low) / Antigravity image-generator (Nano Banana)",
             "best_for": "翻译摘要、查命令、解释常见报错、改字改日期、纯转格式、压图合并、简单是非题、常规 P 图",
             "quota_profile": "思考 Token 极少，速度最快，最省 5 小时额度池",
             "upgrade_trigger": "答偏、漏条件或自信度 <90% 时升至 Medium",
@@ -99,7 +103,7 @@ class ModelOrchestrator:
         "medium": {
             "label": "Medium（中等思考 · 日常主力平衡）",
             "cli_effort": "medium",
-            "default_models": "Gemini 4 Hydrogen (Medium) / Gemini 4 Neon (Medium)",
+            "default_models": "Gemini 4 Helium (Medium) / Gemini 4 Neon (Medium)",
             "best_for": "日常单页通知单、检讨/整改单、填表塞签名、Excel清洗、单文件脚本、修常规Bug、补单测",
             "quota_profile": "日常默认主力档，兼具准确率与吞吐速度，不空耗长思考",
             "upgrade_trigger": "跨多文件、制度条规互相打架或同一 Bug 改 2 轮未解时升 Neon + High",
@@ -117,7 +121,7 @@ class ModelOrchestrator:
         "extra": {
             "label": "Extra（极高思考 · 疑难专攻点射）",
             "cli_effort": "xhigh",
-            "default_models": "Gemini 4 Neon (Extra) / Gemini 4 Hydrogen (Extra)",
+            "default_models": "Gemini 4 Neon (Extra) / Gemini 4 Helium (Extra)",
             "best_for": "多条件嵌套陷阱判断题、安规法条逐字裁决、跨线程并发死锁/状态机根因、数学/逻辑硬骨头",
             "quota_profile": "最高推理深度与耗时，按“单轮点射攻坚”使用，切忌全程挂机",
             "upgrade_trigger": "若涉及极端安全审计、底层架构定调或 Neon Extra 连撞 2 轮未解，点射 Gemini 4 Carbon (Medium，无 Extra 档、慎开 High)；跨文件百页核验请切 L4 Orchestrator",
@@ -149,7 +153,7 @@ class ModelOrchestrator:
     TASK_TIER_MATRIX: Dict[str, Dict[str, Any]] = {
         "L1": {
             "tier_label": "L1 极速确定性档（🟢 绿灯省额区）",
-            "recommended_model": ModelType.G4_HYDROGEN_LOW,
+            "recommended_model": ModelType.G4_HELIUM_LOW,
             "backup_models": ["Gemini 4 Neon (Low)"],
             "thinking_level": "low",
             "allow_orchestrator": False,
@@ -166,8 +170,8 @@ class ModelOrchestrator:
         },
         "L2": {
             "tier_label": "L2 标准模板微创与图文填表档（🟢 绿灯主力区）",
-            "recommended_model": ModelType.G4_HYDROGEN_MED,
-            "backup_models": ["Gemini 4 Neon (Medium)", "Gemini 4 Hydrogen (High)"],
+            "recommended_model": ModelType.G4_HELIUM_MED,
+            "backup_models": ["Gemini 4 Neon (Medium)", "Gemini 4 Helium (High)"],
             "thinking_level": "medium",
             "allow_orchestrator": False,
             "keywords": list(_CATALOG_TIER_KW.get("L2") or [
@@ -179,11 +183,11 @@ class ModelOrchestrator:
             ]),
             "anti_overkill_tip": (
                 "⚠️ 严禁开启 Orchestrator (Neon/Carbon)！实测单页表单开 Orchestrator 易反复进出 Plan 膨胀至 150+ 步；"
-                "用单模型 Hydrogen (Medium) 10~15 步即可收工（复杂单文件脚本可备选 Gemini 4 Neon (Medium)）。"
+                "用单模型 Helium (Medium) 10~15 步即可收工（复杂单文件脚本可备选 Gemini 4 Neon (Medium)）。"
             ),
             "safety_net": (
                 "由 MutationScopeGuard 默认 surgical 微创门禁 + SPEC-13 文书三检（一检人数基数、二检字段 Diff、三检留白清勾）"
-                "物理兜底，Hydrogen 执行脚本准确率与高阶模型同样为 100%；若三检未过自动报警升舱。"
+                "物理兜底，Helium 执行脚本准确率与高阶模型同样为 100%；若三检未过自动报警升舱。"
             ),
         },
         "L3": {
@@ -215,14 +219,14 @@ class ModelOrchestrator:
                 "深度体检", "标书审计", "投标文件", "交叉反证", "全书重构",
                 "总分册", "全量审计", "多模块重构", "底层重写", "百页标书", "百页文档", "架构重构",
             ]),
-            "anti_overkill_tip": "仅限百页文档两阶段体检或多模块工程启用；若遇 Orchestrator 报 503 No capacity，立即切回单模型 Gemini 4 Neon (High) 或 Hydrogen (High) 防卡死。",
-            "safety_net": "Stage-1 确定性机扫 + Stage-2 跨层交叉反证双保险，Hydrogen 负责高频执行，Neon/Carbon 负责规划复盘（比纯 Carbon 省约 24% 额度）。",
+            "anti_overkill_tip": "仅限百页文档两阶段体检或多模块工程启用；若遇 Orchestrator 报 503 No capacity，立即切回单模型 Gemini 4 Neon (High) 或 Helium (High) 防卡死。",
+            "safety_net": "Stage-1 确定性机扫 + Stage-2 跨层交叉反证双保险，Helium 负责高频执行，Neon/Carbon 负责规划复盘（比纯 Carbon 省约 24% 额度）。",
         },
         "IMG": {
             "tier_label": "IMG 图像生成与修图专项档（🎨 反重力内置生图主轨 + Gemini App 补充）",
             "recommended_model": ModelType.NANO_BANANA_DUAL,
             "backup_models": [
-                "Antigravity 内置 image-generator 子代理 (主对话 Hydrogen + Low/Medium)",
+                "Antigravity 内置 image-generator 子代理 (主对话 Helium + Low/Medium)",
                 "Gemini App (Nano Banana 3)",
                 "Gemini App (Redo with Nano Banana Pro)",
             ],
@@ -235,7 +239,7 @@ class ModelOrchestrator:
                 "生成配图", "封面图", "ui原型", "原型图", "架构图", "信息图",
             ]),
             "anti_overkill_tip": (
-                "工程内生图/配图/UI原型/架构图/批量修图直接留在 Antigravity：主对话用 Hydrogen (Low/Medium) "
+                "工程内生图/配图/UI原型/架构图/批量修图直接留在 Antigravity：主对话用 Helium (Low/Medium) "
                 "写提示词并派发内置 image-generator 子代理（Nano Banana 内核，自动落盘到本地），禁开 Orchestrator/Neon；"
                 "仅脱离工作区随手 P 生活照时再选 Gemini App 用 Nano Banana 3。"
             ),
@@ -256,9 +260,9 @@ class ModelOrchestrator:
 
     # 选模规则内部代号 <-> 客户端下拉菜单实际 UI 模型显示名对照表 (对齐 antigravity.google/docs/models)
     CLIENT_MODEL_ALIAS_MAP: Dict[str, Dict[str, Any]] = {
-        "Hydrogen": {
-            "ui_names": ["Gemini 4 Hydrogen (Low/Medium/High/Extra)", "Gemini 3.8 Flash/Pro"],
-            "role": "高吞吐极速主力档 (全计划可用；L1/L2 日常问答、翻译改字、填表与单文件脚本)",
+        "Helium": {
+            "ui_names": ["Gemini 4 Helium (Low/Medium/High/Extra)", "Gemini 3.8 Flash/Pro"],
+            "role": "高吞吐极速主力档 (全计划可用；L1/L2 日常问答、翻译改字、填表与单文件脚本；原 Hydrogen 已退役)",
         },
         "Neon": {
             "ui_names": ["Gemini 4 Neon (Low/Medium/High/Extra)", "Claude Sonnet 5.5 (thinking)", "Claude 4.6 (历史兼容别名)"],
@@ -269,7 +273,7 @@ class ModelOrchestrator:
             "role": "最重型旗舰深推与安全/架构审计兜底档 (推荐点射 Medium，慎开 High 防烧池；Neon Extra 连撞2轮未解再启用)",
         },
         "Orchestrator": {
-            "ui_names": ["Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Neon/Carbon/Opus 5.5 + Hydrogen/Sonnet 5.5)"],
+            "ui_names": ["Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Neon/Carbon/Opus 5.5 + Helium/Sonnet 5.5)"],
             "role": "百页标书交叉反证体检与多模块双阶段重装编排 (L4；Pro/Ultra 可自由组合规划与执行脑)",
         },
         "Nano Banana": {
@@ -279,8 +283,8 @@ class ModelOrchestrator:
     }
 
     _TIER_UI_ALIAS_KEY: Dict[str, str] = {
-        "L1": "Hydrogen",
-        "L2": "Hydrogen",
+        "L1": "Helium",
+        "L2": "Helium",
         "L3": "Neon",
         "L4": "Orchestrator",
         "IMG": "Nano Banana",
@@ -288,7 +292,7 @@ class ModelOrchestrator:
 
     @classmethod
     def get_client_model_alias_map(cls) -> Dict[str, Dict[str, Any]]:
-        """返回选模规则代号 (Hydrogen/Neon/Carbon/Orchestrator/Nano Banana) 与客户端 UI 模型名对照表。"""
+        """返回选模规则代号 (Helium/Neon/Carbon/Orchestrator/Nano Banana) 与客户端 UI 模型名对照表。"""
         return {
             key: {"ui_names": list(val["ui_names"]), "role": val["role"]}
             for key, val in cls.CLIENT_MODEL_ALIAS_MAP.items()
@@ -594,7 +598,7 @@ class ModelOrchestrator:
         if tier_code == "L1":
             level_key = "low"
             daily_scene = "日常快问 / 翻译摘要 / 查命令 / 改字转格式"
-            client_quick_pick = "Gemini 4 Hydrogen + Low（日常问答/改字极速省额）"
+            client_quick_pick = "Gemini 4 Helium + Low（日常问答/改字极速省额）"
             rationale = "事实明确或确定性轻改任务，Low 思考秒出结果，避免无谓消耗思考 Token。"
         elif tier_code == "L2":
             level_key = "medium"
@@ -602,7 +606,7 @@ class ModelOrchestrator:
                 daily_scene = "日常单文件脚本 / 修常规 Bug / 补单测"
             else:
                 daily_scene = "日常办公表单 / 通知单 / 自我检讨 / 塞签名"
-            client_quick_pick = "Gemini 4 Hydrogen + Medium（主力默认，复杂脚本备选 Neon + Medium，禁开 Orchestrator）"
+            client_quick_pick = "Gemini 4 Helium + Medium（主力默认，复杂脚本备选 Neon + Medium，禁开 Orchestrator）"
             rationale = "兼顾格式规则、坐标对齐或局部逻辑理解，Medium 一次成稿且不绕远路。"
         elif tier_code == "L3":
             if extra_signal:
@@ -618,14 +622,14 @@ class ModelOrchestrator:
         elif tier_code == "L4":
             level_key = "high"
             daily_scene = "百页标书交叉体检 / 多模块工程重构"
-            client_quick_pick = "Orchestrator (Neon / Carbon) + High（常规重构用 Neon，高危架构/百页审计用 Carbon，执行自动降载 Hydrogen）"
+            client_quick_pick = "Orchestrator (Neon / Carbon) + High（常规重构用 Neon，高危架构/百页审计用 Carbon，执行自动降载 Helium）"
             rationale = "长程多文件依赖需 High 级规划统筹全局，底层执行由编排器或子代理分流省额。"
         else:
             is_complex_img = any(w in p_lower for w in ("海报", "多图融合", "复杂排版", "信息图"))
             level_key = "medium" if is_complex_img else "low"
             daily_scene = "工程内生图/配图/架构图/UI原型 & 日常 P 图修图"
             client_quick_pick = (
-                "Antigravity 内置 image-generator 子代理 (Nano Banana 内核，主对话 Hydrogen + Low/Med)；"
+                "Antigravity 内置 image-generator 子代理 (Nano Banana 内核，主对话 Helium + Low/Med)；"
                 "随手 P 图可选 Gemini App -> Nano Banana 3 + Redo with Pro"
             )
             rationale = (
@@ -842,7 +846,7 @@ class ModelOrchestrator:
             f"依据: {routing_basis}({routing_confidence:.2f}) | 兜底: {meta['safety_net']}"
         )
 
-        alias_key = self._TIER_UI_ALIAS_KEY.get(tier_code, "Hydrogen")
+        alias_key = self._TIER_UI_ALIAS_KEY.get(tier_code, "Helium")
         alias_entry = self.CLIENT_MODEL_ALIAS_MAP.get(alias_key, {})
         client_ui_equivalent = " / ".join(alias_entry.get("ui_names", [])) or meta["recommended_model"]
 
@@ -1208,7 +1212,7 @@ class ModelOrchestrator:
             {
                 "scene": "日常快问 / 翻译摘要 / 查命令 / 改字转格式 / 压图合并",
                 "tier": "L1",
-                "recommended_model": "Gemini 4 Hydrogen",
+                "recommended_model": "Gemini 4 Helium",
                 "thinking_level": "Low (--effort low)",
                 "orchestrator": "禁开",
                 "when_to_switch": "答偏、漏条件或置信度 <90% 时升 Medium / Neon",
@@ -1216,7 +1220,7 @@ class ModelOrchestrator:
             {
                 "scene": "日常办公表单 / 通知单 / 检讨整改 / 塞签名 / 单文件脚本修Bug",
                 "tier": "L2",
-                "recommended_model": "Gemini 4 Hydrogen (复杂脚本备选 Neon)",
+                "recommended_model": "Gemini 4 Helium (复杂脚本备选 Neon)",
                 "thinking_level": "Medium (--effort medium)",
                 "orchestrator": "禁开",
                 "when_to_switch": "三检未过、跨多文件或连改 2 轮未解时升 Neon + High",
@@ -1243,7 +1247,7 @@ class ModelOrchestrator:
                 "recommended_model": "Orchestrator (Neon / Carbon)",
                 "thinking_level": "High (--effort high)",
                 "orchestrator": "按需启用",
-                "when_to_switch": "常规重构用 Neon、高危架构/百页审计用 Carbon（比单开 Carbon 省约 24%）；遇 503 No capacity 切回单模型 Neon (High) / Hydrogen (High)",
+                "when_to_switch": "常规重构用 Neon、高危架构/百页审计用 Carbon（比单开 Carbon 省约 24%）；遇 503 No capacity 切回单模型 Neon (High) / Helium (High)",
             },
             {
                 "scene": "生图 / 配图 / 架构图 / UI原型 / 日常 P 图修图",
@@ -1264,8 +1268,8 @@ class ModelOrchestrator:
             "🧭 日常使用模型与思考等级速查指南 (Low / Medium / High / Extra)",
             "========================================================================",
             "💡 日常黄金口诀：",
-            "   1) 轻量快问/翻译/改字 -> Hydrogen + Low；",
-            "   2) 日常填表/检讨/单文件脚本（主力默认）-> Hydrogen + Medium（复杂脚本备选 Neon + Medium，禁开 Orchestrator）；",
+            "   1) 轻量快问/翻译/改字 -> Helium + Low；",
+            "   2) 日常填表/检讨/单文件脚本（主力默认）-> Helium + Medium（复杂脚本备选 Neon + Medium，禁开 Orchestrator）；",
             "   3) 纪要重铸/PPT/复杂公文 -> Neon + High；",
             "   4) 陷阱法条题/并发死锁硬骨头 -> Neon 点射 Extra（安全审计/底层架构/连撞2轮未解点射 Carbon + Medium，无 Extra 档慎开 High），结论出来下一轮立刻降回 Medium/Low；",
             "   5) 百页标书体检/多模块重构 -> Orchestrator (Neon/Carbon) + High；生图/P 图 -> 优先 Antigravity 内置 image-generator (Nano Banana)，随手 P 图可选 Gemini App (Nano Banana 3 + Redo with Pro)。",
