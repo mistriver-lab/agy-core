@@ -45,6 +45,56 @@ _CONTINUATION_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
+_COLLOQUIAL_BUG_RE = re.compile(
+    r"(?:卡顿|卡段|掉帧|适配|未解决|没解决|没办法|没反应|载入.{0,4}慢|加载.{0,4}慢|很慢|"
+    r"登录|扫码|授权|动画|封面|黑框|错位|重叠|不显示|失效|打不开|放不了|播不了|播放不了|换源)",
+    re.IGNORECASE,
+)
+
+_MULTI_ISSUE_SEQ_RE = re.compile(r"(?:第一个|第二个|第三个|然后|还有|另外|以及|其次|最后)")
+
+_UPLOADED_IMAGES_RE = re.compile(r"uploaded\s+(\d+)\s+image", re.IGNORECASE)
+
+_IMAGE_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic"})
+
+
+def _detect_colloquial_multi_bug(text: str, files: Optional[List[str]] = None) -> Optional[str]:
+    """识别口语化多 Bug 反馈或多截图输入（规避缺乏书面工程词导致误判为 L1/IMG）。"""
+    img_count = 0
+    if files:
+        for item in files:
+            name = str(item or "").strip().lower()
+            if Path(name).suffix in _IMAGE_FILE_EXTS:
+                img_count += 1
+    m = _UPLOADED_IMAGES_RE.search(text)
+    if m:
+        img_count = max(img_count, int(m.group(1)))
+
+    bug_hits = len({hit.group(0).lower() for hit in _COLLOQUIAL_BUG_RE.finditer(text)})
+    seq_hits = len(_MULTI_ISSUE_SEQ_RE.findall(text))
+
+    reasons: List[str] = []
+    if img_count >= 2:
+        reasons.append(f"多截图({img_count}张)")
+    if bug_hits >= 3:
+        reasons.append(f"口语故障词({bug_hits}项)")
+    elif len(text) >= 60 and bug_hits >= 2 and seq_hits >= 2:
+        reasons.append(f"多问题枚举(故障{bug_hits}项/并列{seq_hits}处)")
+    return "、".join(reasons) if reasons else None
+
+
+def _build_fast_research_query(text: str) -> str:
+    """过滤超长口语碎句，仅在具备明确可检索特征时生成 fast_research_query。"""
+    compact = re.sub(r"\s+", " ", text).strip()
+    if len(compact) < 8:
+        return ""
+    seq_hits = len(_MULTI_ISSUE_SEQ_RE.findall(compact))
+    has_tech_token = bool(re.search(r"[A-Za-z]{3,}", compact))
+    if len(compact) > 50 and (seq_hits >= 2 or not has_tech_token):
+        return ""
+    snippet = compact[:40].strip()
+    return f"Google Antigravity Gemini 4 Neon Hydrogen Carbon best model for {snippet}"
+
 
 def _resolve_home() -> Path:
     """解析用户主目录，优先尊重测试注入的 USERPROFILE / HOME。"""
@@ -348,8 +398,26 @@ class ModelSwitchGate:
                 confidence = float(advice.get("routing_confidence", 0.5) or 0.5)
                 routing_basis = str(advice.get("routing_basis", ""))
 
+                multi_bug_reason = _detect_colloquial_multi_bug(text, files=files)
                 ws_entry = self._infer_workspace_domain(workspace_name, entries)
-                if ws_entry is not None:
+                if multi_bug_reason and _TIER_TO_RANK.get(tier, 1) < 3:
+                    tier = "L3"
+                    rec_model = "Gemini 4 Neon (Medium)"
+                    rec_thinking = "medium"
+                    allow_orch = False
+                    confidence = max(confidence, 0.86)
+                    domain_profile = "colloquial_multi_bug_batch"
+                    inferred_by_workspace_fallback = False
+                    evidence_sources.append(
+                        {
+                            "source_level": "A_personal_empirical",
+                            "evidence": (
+                                f"命中 {multi_bug_reason}（源自 97925ae8 实盘）：保底升至 L3 Neon (Medium)，"
+                                "且建议单模型直出，避免高频迭代开启 Orchestrator 造成前缀缓存冷读。"
+                            ),
+                        }
+                    )
+                elif ws_entry is not None:
                     domain_profile = str(ws_entry.get("domain_profile", "personal_workspace"))
                     evidence_sources.append(
                         {
@@ -366,15 +434,16 @@ class ModelSwitchGate:
                         inferred_by_workspace_fallback = True
                 elif routing_basis == "default_fallback" or confidence < 0.72:
                     domain_profile = "unknown_new_task"
-                    if len(text) >= 8:
-                        needs_fast_research = True
-                        fast_research_query = (
-                            f"Google Antigravity Gemini 4 Neon Hydrogen Carbon best model for {text[:60]}"
-                        )
+                    fast_research_query = _build_fast_research_query(text)
+                    needs_fast_research = bool(fast_research_query)
                     evidence_sources.append(
                         {
                             "source_level": "A_official",
-                            "evidence": "未命中本地校准账本且置信度偏低，按保守基线先行并建议 3~5s 快速调研入库。",
+                            "evidence": (
+                                "未命中本地校准账本且置信度偏低，按保守基线先行并建议 3~5s 快速调研入库。"
+                                if needs_fast_research
+                                else "未命中本地校准账本且表述口语化，按保守基线先行（已跳过无意义检索词生成）。"
+                            ),
                         }
                     )
                 else:
@@ -654,11 +723,25 @@ def build_model_switch_pre_invocation(
 
     established = _is_established_session(payload)
 
+    raw_files = payload.get("files") or payload.get("attachments") or payload.get("images") or []
+    payload_files: Optional[List[str]] = None
+    if isinstance(raw_files, list) and raw_files:
+        extracted: List[str] = []
+        for item in raw_files:
+            if isinstance(item, str) and item.strip():
+                extracted.append(item.strip())
+            elif isinstance(item, dict):
+                path_val = str(item.get("path") or item.get("name") or item.get("uri") or "").strip()
+                if path_val:
+                    extracted.append(path_val)
+        payload_files = extracted or None
+
     decision = ModelSwitchGate(registry_path=registry_path).evaluate(
         prompt=last_input,
         current_model=current_model,
         workspace_name=ws_name,
         mode=mode,
+        files=payload_files,
     )
     is_closing_micro = (
         established
