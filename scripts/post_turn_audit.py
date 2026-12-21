@@ -323,6 +323,19 @@ def main():
     conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
     transcript_path_str = str(payload.get("transcriptPath") or payload.get("transcript_path") or "").strip()
 
+    def _calibrate_current_title() -> None:
+        try:
+            if str(BASE_DIR) not in sys.path:
+                sys.path.insert(0, str(BASE_DIR))
+            from agy_builder.title_calibrator import TitleCalibrator
+
+            tc = TitleCalibrator()
+            curr_cid = conv_id if conv_id else tc.resolve_current_cid(target_dir=BASE_DIR)
+            if curr_cid and (tc.annotations_dir / f"{curr_cid}.pbtxt").is_file():
+                tc.calibrate_session(curr_cid)
+        except Exception as e:
+            _safe_err(f"Title calibration notice: {e}")
+
     # 2. 检查是否有核心代码或配置文件受变动 (基于 Git 脏工作区检测)
     code_changes = []
     try:
@@ -356,7 +369,8 @@ def main():
                 code_changes.append(rel_path)
 
         if not code_changes:
-            # 工作区无核心代码变动 (例如仅普通聊天或文件查看)，毫秒级极速放行
+            # 工作区无核心代码变动 (例如仅普通聊天或文件查看)，仍先完成英文标题自动汉化再放行
+            _calibrate_current_title()
             safe_print({"decision": "allow"})
             return
     except (subprocess.SubprocessError, OSError) as e:
@@ -369,10 +383,12 @@ def main():
         if t_path.is_file():
             touched_paths, has_mutating_cmd = _session_write_activity(t_path)
             if not touched_paths and not has_mutating_cmd:
+                _calibrate_current_title()
                 safe_print({"decision": "allow"})
                 return
             if touched_paths and not has_mutating_cmd and code_changes:
                 if not _paths_intersect(code_changes, touched_paths):
+                    _calibrate_current_title()
                     safe_print({"decision": "allow"})
                     return
 
@@ -470,17 +486,7 @@ def main():
             _safe_err(f"pytest execution failed: {e}")
 
     # 4. 自动校准当前会话标题为准确中文 (优先锁定当前 payload 会话，防多窗串号)
-    try:
-        if str(BASE_DIR) not in sys.path:
-            sys.path.insert(0, str(BASE_DIR))
-        from agy_builder.title_calibrator import TitleCalibrator
-
-        tc = TitleCalibrator()
-        curr_cid = conv_id if conv_id else tc.resolve_current_cid(target_dir=BASE_DIR)
-        if curr_cid and (tc.annotations_dir / f"{curr_cid}.pbtxt").is_file():
-            tc.calibrate_session(curr_cid)
-    except Exception as e:
-        _safe_err(f"Title calibration notice: {e}")
+    _calibrate_current_title()
 
     # 测试通过或无报错，准予正常交付终止
     safe_print({"decision": "allow"})

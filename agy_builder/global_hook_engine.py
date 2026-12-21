@@ -2698,6 +2698,18 @@ def handle_stop_memory_sync(
     except Exception as err:
         logger.debug("Stop Hook 检查 STATE.md 行数异常 [%s]: %s", target_ws, err)
 
+    # 4. 自动校准当前会话英文/乱码标题为准确中文（毫秒级、中文零写入、严守 UUID 与子代理隔离）
+    try:
+        from .title_calibrator import TitleCalibrator, is_valid_uuid
+
+        stop_cid = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+        if is_valid_uuid(stop_cid):
+            tc = TitleCalibrator(brain_dir=Path(brain_dir) if brain_dir else None)
+            if (tc.annotations_dir / f"{stop_cid}.pbtxt").is_file():
+                tc.calibrate_session(stop_cid)
+    except Exception as err:
+        logger.debug("Stop Hook 自动校准中文标题异常 [%s]: %s", target_ws, err)
+
     return {"decision": "allow"}
 
 
