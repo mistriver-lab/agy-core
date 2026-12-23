@@ -1,11 +1,14 @@
 {
   "comment": "Per-project hook policy override example (Layer 3 app-specific tuning without touching global hooks).",
-  "bloat_guard": {
-    "always_on_max_bytes": 8192,
-    "state_max_lines": 40
+  "session_start": {
+    "must_read": [
+      "STATE.md",
+      "app.py"
+    ]
   },
-  "z_axis_gate": {
+  "z_axis": {
     "enabled": true,
+    "large_file_lines": 500,
     "repeat_read_threshold": 3
   }
 }

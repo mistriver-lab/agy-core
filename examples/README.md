@@ -21,8 +21,8 @@ flowchart TB
 | Layer | Directory | Role | Visibility |
 | :--- | :--- | :--- | :--- |
 | **Layer 1 · Core Substrate** | Repository root (`agy-core`) | Single source of truth for hooks, memory, locks, snapshots, and CLI | Public (MIT) |
-| **Layer 2 · Plugin / Extension** | [`examples/minimal_plugin/`](minimal_plugin/) | Injects private/domain CLI commands & project templates via `entry_points` | Private or Community |
-| **Layer 3 · Thin Business App** | [`examples/thin_app/`](thin_app/) | Clean business repo with a ~25-line `manage.py` stub + per-repo `.agents/hook_policy.json` | Private or Public |
+| **Layer 2 · Plugin / Extension** | [`examples/minimal_plugin/`](minimal_plugin/) | Injects private/domain CLI commands (`agy_core.plugins`) & project templates (`agy_core.templates`) via `entry_points` | Private or Community |
+| **Layer 3 · Thin Business App** | [`examples/thin_app/`](thin_app/) | Clean business repo with a ~25-line `manage.py` stub + per-repo `.agents/hook_policy.json` (`z_axis`, `session_start`) | Private or Public |
 
 ---
 

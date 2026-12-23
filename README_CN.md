@@ -119,7 +119,26 @@ agy-gatekeeper hook-release
 
 ---
 
-## 🏛️ 底层架构与源码地图（给进阶开发者与贡献者）
+## 🏛️ 三层解耦架构（底座零耦合 · 私有零泄漏 · 业务零入侵）
+
+AGY Core 将**开源公共底座**、**私有/领域插件层**与**极薄壳业务工程**彻底物理隔离：升级一次底座，全机子工程即时同步最新护栏，私有业务逻辑则留在外部插件中永不污染公版仓：
+
+| 架构层级 | 核心职责 | 本仓直接可运行代码 |
+| :--- | :--- | :--- |
+| **Layer 1 · 公共底座 (`agy-core`)** | 5 阶段 Fail-Open Hook、SQLite 跨窗记忆、文件锁、快照与 Gatekeeper CLI | 根目录 `agy_builder/`（`plugin_contract.py`、`runtime_manage.py`） |
+| **Layer 2 · 私有/领域插件层** | 基于 PEP 621 `entry_points` 动态注入私有 CLI 子命令与领域工程模板 | [`examples/minimal_plugin/`](examples/minimal_plugin/)（`agy_core.plugins` + `agy_core.templates`） |
+| **Layer 3 · 业务薄壳工程层** | 仅需 ~25 行 `manage.py` 薄壳委托底座 + 按项目定制 `.agents/hook_policy.json` | [`examples/thin_app/`](examples/thin_app/)（`manage.py`、`hook_policy.json`、`STATE.md`） |
+
+```bash
+# 30 秒真机跑通三层联动（完整说明见 examples/README.md）
+pip install -e . && pip install -e examples/minimal_plugin
+agy-gatekeeper hello --name "3-Tier World"
+python examples/thin_app/manage.py doctor
+```
+
+---
+
+## 🔧 底层生命周期与源码地图（给进阶开发者与贡献者）
 
 ```mermaid
 flowchart LR

@@ -1,0 +1,5 @@
+{
+  "always_on_max_bytes": 8192,
+  "combined_always_on_max_bytes": 12288,
+  "state_max_lines": 40
+}

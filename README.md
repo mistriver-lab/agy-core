@@ -119,7 +119,26 @@ See [CHANGELOG.md](CHANGELOG.md) for `v0.4.0`, `v0.3.0`, and earlier milestones.
 
 ---
 
-## 🏛️ Architecture & Internals (For Power Users & Contributors)
+## 🏛️ 3-Tier Decoupled Architecture (Zero Core Coupling)
+
+AGY Core separates **public runtime guardrails**, **private/domain plugins**, and **thin business repos** so upgrading the substrate once protects every project without leaking private logic:
+
+| Tier | Responsibility | Runnable Code in This Repo |
+| :--- | :--- | :--- |
+| **Layer 1 · Core Substrate** | 5-stage Fail-Open hooks, SQLite memory, locks, snapshots, Gatekeeper CLI | Root `agy_builder/` (`plugin_contract.py`, `runtime_manage.py`) |
+| **Layer 2 · Private / Domain Plugins** | Custom CLI subcommands & project templates via PEP 621 `entry_points` | [`examples/minimal_plugin/`](examples/minimal_plugin/) (`agy_core.plugins` + `agy_core.templates`) |
+| **Layer 3 · Thin Business App** | Zero-duplication ~25-line `manage.py` stub + per-repo `.agents/hook_policy.json` | [`examples/thin_app/`](examples/thin_app/) (`manage.py`, `hook_policy.json`, `STATE.md`) |
+
+```bash
+# Try all 3 layers in 30 seconds (see examples/README.md for full walkthrough)
+pip install -e . && pip install -e examples/minimal_plugin
+agy-gatekeeper hello --name "3-Tier World"
+python examples/thin_app/manage.py doctor
+```
+
+---
+
+## 🔧 Hook Lifecycle & Internals (For Power Users & Contributors)
 
 ```mermaid
 flowchart LR

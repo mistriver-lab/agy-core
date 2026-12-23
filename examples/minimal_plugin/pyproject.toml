@@ -5,12 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agy-plugin-hello"
 version = "0.1.0"
-description = "Minimal 30-line external CLI plugin example for AGY Core."
+description = "Minimal Layer 2 plugin example for AGY Core (CLI + Template entry_points)."
 requires-python = ">=3.9"
 dependencies = []
 
 [project.entry-points."agy_core.plugins"]
 hello = "my_agy_plugin"
 
+[project.entry-points."agy_core.templates"]
+hello_template = "my_agy_template"
+
 [tool.setuptools]
-py-modules = ["my_agy_plugin"]
+py-modules = ["my_agy_plugin", "my_agy_template"]
