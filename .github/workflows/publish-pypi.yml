@@ -34,7 +34,15 @@ jobs:
       - name: Run portability & anti-hypocrisy pre-publish gate
         run: |
           python -m agy_builder.gatekeeper audit-code --path agy_builder
-          pytest tests/test_fork_scout_and_portability.py tests/test_opensource_sync.py -q
+          pytest tests/test_fork_scout_and_portability.py tests/test_opensource_sync.py tests/test_release_version_guard.py -q
+
+      - name: Verify release version consistency (SPEC-41)
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            python scripts/check_release_version.py --tag "${{ github.ref_name }}"
+          else
+            python scripts/check_release_version.py
+          fi
 
       - name: Build sdist and wheel
         run: python -m build

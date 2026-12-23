@@ -43,6 +43,9 @@ jobs:
       - name: AST anti-hypocrisy audit
         run: python -m agy_builder.gatekeeper audit-code
 
+      - name: Release version consistency check (SPEC-41)
+        run: python scripts/check_release_version.py
+
       - name: Portability and privacy leak check
         run: pytest tests/test_fork_scout_and_portability.py tests/test_opensource_sync.py -q
 
