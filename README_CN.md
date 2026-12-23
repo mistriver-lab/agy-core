@@ -11,7 +11,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-[English](README.md) | **简体中文** · [变更日志 (Changelog)](CHANGELOG.md) · [架构规范 (Specs)](docs/specs/README.md) · [安全策略 (Security)](SECURITY.md) · [参与贡献 (Contributing)](CONTRIBUTING.md)
+[English](README.md) | **简体中文** · [三层架构样板间](examples/README.md) · [变更日志 (Changelog)](CHANGELOG.md) · [架构规范 (Specs)](docs/specs/README.md) · [安全策略 (Security)](SECURITY.md) · [参与贡献 (Contributing)](CONTRIBUTING.md)
 
 <br/>
 

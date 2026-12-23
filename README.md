@@ -11,7 +11,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-**English** | [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Architecture Specs](docs/specs/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+**English** | [简体中文](README_CN.md) · [3-Tier Examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Architecture Specs](docs/specs/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 <br/>
 
