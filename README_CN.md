@@ -91,15 +91,13 @@ agy-gatekeeper hook-release
 
 ---
 
-## ✨ v0.5.0 本版重磅更新
+## ✨ v0.6.0 本版重磅更新
 
-- **🧠 换窗口在途接力 & SQLite FTS5 历史秒搜**：新开对话自动接力未完任务，`agy-gatekeeper memory search <关键词>` 毫秒找回历史上下文。
-- **🔒 先测后提安全锁 (`checkpoint`)**：提交前自动跑测、物理拦截敏感文件、只提交指定改动，绝不自动 `git push`。
-- **🛡️ 项目级独立配置 & 12KB 防膨胀预算**：支持用 `.agents/hook_policy.json` 按项目覆写 Hook 规则；全局+项目 `always_on` 规则限制在 12KB 内，并增加大文件重复读取提醒。
-- **🎯 更精准的选模路由**：多 Bug/复杂截图排查自动建议升档，模型目录全面对齐。
-- **🔧 稳定性与零静默异常**：修复 `audit-spec` 导入缺陷并补回归单测；全仓清零 AST 静默异常吞噬（`audit-code` **0 违规**）。
+- **🏛️ 三层解耦架构实战样板间全面打通 (`examples/`)**：新增 Layer 3 极薄壳样板 `examples/thin_app/`（25 行 `manage.py` 委托 + 内核真机生效的 `.agents/hook_policy.json` + `.agents/rules/bloat_budget.json`），并升级 Layer 2 `examples/minimal_plugin/` 同时演示 `agy_core.plugins`（CLI 插件）与 `agy_core.templates`（模板插件）双扩展点。
+- **📦 通用 SPEC-41 SemVer 升版与 Tag 自动发版模板**：新增零三方依赖的 `bump_version_template.py` 与 `release_on_tag_workflow.yml` 脚手架模板，支持按 Conventional Commits 自动升版发版。
+- **📖 双语门面升级与规约索引清零死链**：拆分独立英文 `README.md` 与中文 `README_CN.md`，首页正文直观展示三层架构与 30 秒联动命令；修复 `docs/specs/README.md` 全部 404 相对路径并补齐 SPEC-27 / SPEC-35~39，新增回归测试 `tests/test_three_tier_examples.py`。
 
-更早版本（`v0.4.0` / `v0.3.0`）详见 [CHANGELOG.md](CHANGELOG.md)。
+更早版本（`v0.5.0` / `v0.4.0` / `v0.3.0`）详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

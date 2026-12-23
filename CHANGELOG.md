@@ -1,5 +1,11 @@
 # 📜 项目历史里程碑档案馆 (CHANGELOG.md)
 
+## 🚀 v0.6.0 (2026-12-23)
+- **三层解耦架构实战样板间与双扩展点示例 (`examples/minimal_plugin/`, `examples/thin_app/`)**：新增 Layer 3 极薄壳业务工程样板 `examples/thin_app/`（25 行 `manage.py` 委托 + `.agents/hook_policy.json` + `.agents/rules/bloat_budget.json`），并在 `examples/minimal_plugin/` 同时提供 `agy_core.plugins`（CLI 插件）与 `agy_core.templates`（模板插件，`TemplatePluginProtocol`）双可运行示例。
+- **修复 `hook_policy.json` 键名失配与新增三层契约回归测试 (`tests/test_three_tier_examples.py`)**：对齐 `examples/thin_app/.agents/hook_policy.json` 至内核真实消费的 `z_axis` / `session_start` 键名，新增回归测试强制验证 Layer 2 插件契约、Layer 3 策略生效与 `docs/specs/README.md` 零死链。
+- **通用 SPEC-41 SemVer 升版与 Tag 自动发版模板 (`agy_builder/templates/`)**：新增零三方依赖的 `bump_version_template.py` 与 `release_on_tag_workflow.yml` 通用模板及回归单测，支持 Python / Node / iOS 工程一键按 Conventional Commits 升版发版。
+- **双语门面与规约索引全面升级 (`README.md`, `README_CN.md`, `docs/specs/README.md`)**：拆分纯英文 `README.md` 与纯中文 `README_CN.md`，首页正文显性展示“全自动后台守护 + 独立 CLI 工具箱”双模式、六大核心能力及三层架构 30 秒联动命令；重写 `docs/specs/README.md` 补全 SPEC-27 / SPEC-35~39 并清零 404 死链。
+
 ## 🚀 v0.5.0 (2026-12-23)
 - **Beads 式在途任务接力与 SQLite FTS5 冷库检索 (`session_memory.py`)**：新增跨会话在途任务自动接力、SQLite FTS5 冷库反查（`gatekeeper memory search`）及跨会话 Hook 增强。
 - **确定性本地存档门禁 (`gatekeeper checkpoint`)**：新增“先跑通测试再仅提交指定文件”的确定性本地提交门禁，物理拦截敏感文件与未过测代码、绝不自动 `push`。

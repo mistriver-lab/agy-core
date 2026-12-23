@@ -91,15 +91,13 @@ agy-gatekeeper hook-release
 
 ---
 
-## ✨ What's New in v0.5.0
+## ✨ What's New in v0.6.0
 
-- **🧠 Cross-Session Task Relay & SQLite FTS5 Search**: Automatic unfinished-task handoff across chats + instant `agy-gatekeeper memory search <query>`.
-- **🔒 Verify-Before-Commit Safety Gate (`checkpoint`)**: Runs tests before committing explicitly listed files, blocks sensitive files, and **never** auto-pushes.
-- **🛡️ Per-Project Hook Policies & 12KB Bloat Cap**: Customize hooks per repo via `.agents/hook_policy.json`, enforce a **12KB** combined global + project rule budget, and alert on repeated large-file reads.
-- **🎯 Smarter Model Routing**: Better promotion of multi-bug / screenshot-heavy prompts and cleaner model catalog alignment.
-- **🔧 Reliability**: Fixed `audit-spec` CLI import with regression tests and cleared all AST silent exception swallows (`audit-code`: **0 violations**).
+- **🏛️ Runnable 3-Tier Architecture Showcase (`examples/`)**: Added Layer 3 `examples/thin_app/` (~25-line `manage.py` thin-stub + engine-verified `.agents/hook_policy.json` + `.agents/rules/bloat_budget.json`) and upgraded Layer 2 `examples/minimal_plugin/` to demonstrate both `agy_core.plugins` (CLI) and `agy_core.templates` (`TemplatePluginProtocol`) entry points.
+- **📦 Universal SPEC-41 SemVer & Release Templates**: Added zero-dependency `bump_version_template.py` and `release_on_tag_workflow.yml` templates with regression tests for one-command Conventional-Commits versioning across Python, Node, and iOS repos.
+- **📖 Bilingual Docs & Zero-Dead-Link Spec Index**: Split pure-English `README.md` and pure-Chinese `README_CN.md` with prominent 3-tier walkthroughs, fixed `docs/specs/README.md` relative links & missing SPEC-27/35–39 entries, and added `tests/test_three_tier_examples.py`.
 
-See [CHANGELOG.md](CHANGELOG.md) for `v0.4.0`, `v0.3.0`, and earlier milestones.
+See [CHANGELOG.md](CHANGELOG.md) for `v0.5.0`, `v0.4.0`, and earlier milestones.
 
 ---
 
