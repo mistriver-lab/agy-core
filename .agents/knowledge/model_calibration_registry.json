@@ -58,7 +58,7 @@
         "wx."
       ],
       "tier": "L2",
-      "recommended_model": "Gemini 4 Helium (Medium)",
+      "recommended_model": "Gemini 4 Hydrogen (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
@@ -79,7 +79,7 @@
         "单页通知单"
       ],
       "tier": "L2",
-      "recommended_model": "Gemini 4 Helium (Medium)",
+      "recommended_model": "Gemini 4 Hydrogen (Medium)",
       "thinking_level": "medium",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",
@@ -120,7 +120,7 @@
         "压图"
       ],
       "tier": "L1",
-      "recommended_model": "Gemini 4 Helium (Low)",
+      "recommended_model": "Gemini 4 Hydrogen (Low)",
       "thinking_level": "low",
       "allow_orchestrator": false,
       "source_level": "A_personal_empirical",

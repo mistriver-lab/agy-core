@@ -93,7 +93,7 @@ def _build_fast_research_query(text: str) -> str:
     if len(compact) > 50 and (seq_hits >= 2 or not has_tech_token):
         return ""
     snippet = compact[:40].strip()
-    return f"Google Antigravity Gemini 4 Neon Helium Carbon best model for {snippet}"
+    return f"Google Antigravity Gemini 4 Neon Hydrogen Carbon best model for {snippet}"
 
 
 def _resolve_home() -> Path:
@@ -371,14 +371,14 @@ class ModelSwitchGate:
             evidence_sources.append(
                 {
                     "source_level": "A_official",
-                    "evidence": "docs/models.md + TASK_TIER_MATRIX L1: 改字/微调固定使用 Helium Low，禁开高阶/Orchestrator。",
+                    "evidence": "docs/models.md + TASK_TIER_MATRIX L1: 改字/微调固定使用 Hydrogen Low，禁开高阶/Orchestrator。",
                 }
             )
         else:
             matched_entry = self._match_registry(text_lower, workspace_name, entries)
             if matched_entry is not None:
                 tier = str(matched_entry.get("tier", "L2")).upper()
-                rec_model = str(matched_entry.get("recommended_model", "Gemini 4 Helium (Medium)"))
+                rec_model = str(matched_entry.get("recommended_model", "Gemini 4 Hydrogen (Medium)"))
                 rec_thinking = str(matched_entry.get("thinking_level", "medium")).lower()
                 allow_orch = bool(matched_entry.get("allow_orchestrator", tier == "L4"))
                 domain_profile = str(matched_entry.get("domain_profile", "calibrated_entry"))
@@ -392,7 +392,7 @@ class ModelSwitchGate:
             else:
                 advice = self._orchestrator.advise_task_tier(text, files=files, page_count=page_count)
                 tier = str(advice.get("tier", "L1")).upper()
-                rec_model = str(advice.get("recommended_model", "Gemini 4 Helium (Low)"))
+                rec_model = str(advice.get("recommended_model", "Gemini 4 Hydrogen (Low)"))
                 rec_thinking = str(advice.get("thinking_level", "low")).lower()
                 allow_orch = bool(advice.get("allow_orchestrator", False))
                 confidence = float(advice.get("routing_confidence", 0.5) or 0.5)

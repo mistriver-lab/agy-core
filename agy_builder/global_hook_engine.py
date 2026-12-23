@@ -2313,8 +2313,8 @@ def _format_web_advisor_lease_hint(cur_cid: str) -> str:
             if st in ("PACKED", "IN_FLIGHT") and now < float(item.get("expires_at", 0)):
                 slug = item.get("task_slug") or item.get("target_app") or ""
                 return f"🔒 [外脑占用中] lease={lid} | task={slug}"
-    except Exception:
-        pass
+    except Exception as err:
+        logger.debug("读取外脑租约账本降级: %s", err)
     return ""
 
 

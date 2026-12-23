@@ -595,6 +595,7 @@ def dispatch(action, args, gk, argv=None, parser=None):
         print("=" * 60)
         sys.exit(0)
     elif action == "audit-spec":
+        from agy_builder.spec_auditor import SpecAuditor
         res = gk.audit_spec(args.target)
         print("=" * 60)
         print(f"🛡️  全生命周期工程规范合规审计报告: 《{res['project_name']}》")
@@ -740,6 +741,7 @@ def dispatch(action, args, gk, argv=None, parser=None):
             return 0
         sys.exit(0)
     elif action == "audit-spec":
+        from agy_builder.spec_auditor import SpecAuditor
         res = gk.audit_spec(args.target)
         print("=" * 60)
         print(f"🛡️  全生命周期工程规范合规审计报告: 《{res['project_name']}》")

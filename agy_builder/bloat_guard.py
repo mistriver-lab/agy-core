@@ -335,8 +335,8 @@ class BloatGuard:
             for grf in global_rules_dir.glob("*.md"):
                 try:
                     global_rules_bytes += grf.stat().st_size
-                except OSError:
-                    pass
+                except OSError as err:
+                    logger.debug("统计全局规则文件体积降级 (%s): %s", grf, err)
         combined_always_on_bytes = global_rules_bytes + total_always_on_bytes
         max_combined = project_budget.get("combined_always_on_max_bytes", DEFAULT_COMBINED_ALWAYS_ON_MAX_BYTES)
         if combined_always_on_bytes > max_combined:
