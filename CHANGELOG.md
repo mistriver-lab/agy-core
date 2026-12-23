@@ -1,5 +1,12 @@
 # 📜 项目历史里程碑档案馆 (CHANGELOG.md)
 
+## 🚀 v0.5.0 (2026-12-23)
+- **Beads 式在途任务接力与 SQLite FTS5 冷库检索 (`session_memory.py`)**：新增跨会话在途任务自动接力、SQLite FTS5 冷库反查（`gatekeeper memory search`）及跨会话 Hook 增强。
+- **确定性本地存档门禁 (`gatekeeper checkpoint`)**：新增“先跑通测试再仅提交指定文件”的确定性本地提交门禁，物理拦截敏感文件与未过测代码、绝不自动 `push`。
+- **Hook 治理与 Z-Axis 软哨兵 (`global_hook_engine.py`, `bloat_guard.py`)**：支持项目级 `.agents/hook_policy.json` 覆写、SessionStart 外脑租约恢复指针、Z-AXIS HINT/GATE 软哨兵、12KB 全局+项目 `always_on` 联合防膨胀预算，以及 Stop/早退分支英文标题自动校准。
+- **Y 轴选模校准与路由增强 (`model_orchestrator.py`, `model_calibration_gate.py`)**：落地 Web-Brain P0/P1 选模校准修复、多 Bug/截图口语升档 L3、Helium/Hydrogen 识别与目录对齐。
+- **CLI 修复与静默异常清零 (`commands/domain.py`, `bloat_guard.py`, `global_hook_engine.py`)**：修复 `audit-spec` 缺少 `SpecAuditor` 导入导致的 `NameError` 并补充回归测试；清零全部 AST 静默异常吞噬违规。
+
 ## 🚀 v0.4.0 (2026-12-15)
 - **子项目极薄壳运行时委托 (`runtime_manage.py`) 与模板漂移守卫**：新增 `runtime_manage.run_project_manager()` 支持子项目极薄壳 `manage.py` 动态委托至底座单一真理源；`embedded_manager.py` 新增 `sync_blank_template()` 与 `audit_project_drift()`，并由 `test_template_drift_guard.py` 强制守护空白模板零漂移。
 - **底座写权硬隔离 (`global_hook_engine.py`)**：`PreToolUse` 新增四象限写隔离校验（`is_protected_substrate_path` / `is_mothership_workspace`），业务子工程会话禁止直接修改 `agy-core`、`AGY-OS`、`项目构建器` 及 `~/.gemini/config` 底座路径。
