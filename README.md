@@ -2,8 +2,8 @@
 
 # AGY Core
 
-**Zero-Dependency Runtime OS & Guardrail Substrate for AI Coding Agents.**  
-**Lifecycle Hooks · Cross-Session SQLite Memory · Smart Model Routing · Token Circuit Breaker · Multi-Repo Fleet Governance.**
+**A Zero-Dependency Runtime OS & Safety Belt for AI Coding Agents.**  
+**Install once for automatic background protection — or use standalone CLI tools in any Python repo.**
 
 [![AGY Core CI](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml/badge.svg)](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mistriver-lab/agy-core?color=blue)](https://github.com/mistriver-lab/agy-core/releases/latest)
@@ -21,56 +21,116 @@
 
 ---
 
-## 🚀 Core Capabilities at a Glance
+## 💡 Two Ways to Use AGY Core (Zero Learning Curve)
 
-Most AI coding tools rely on fragile prompt instructions. **AGY Core** provides a **deterministic, pure Python standard-library runtime substrate** (0 third-party dependencies, Windows + POSIX) that gives AI agents six production-grade system capabilities out of the box:
+Unlike prompt templates that you have to copy-paste and hope the AI obeys, **AGY Core** runs as real Python code (pure standard library, zero third-party packages) in **two modes**:
 
-| Core Capability | What It Actually Does for You | Key Modules / CLI |
-| :--- | :--- | :--- |
-| **1. 🛡️ 5-Stage Fail-Open Lifecycle Hook Engine & Token Circuit Breaker** | Intercepts `SessionStart`, `PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop`. Enforces 4-quadrant write isolation, a **12KB** global+project rule budget, large-file re-read warnings, and automatic loop breaking after repeated failures. Runs from isolated `runtime/releases/` snapshots—never bricks your IDE even if dev code breaks. | `global_hook_engine.py`, `agy_hook_shim.py`, `context_budget.py`, `bloat_guard.py`, `hook-release / hook-rollback` |
-| **2. 🧠 3-Tier Cross-Session Memory & SQLite FTS5 Cold Recall** | Automatically hands off unfinished tasks (`STATE.md`) across chat windows, tracks incremental byte cursors, and indexes past decisions & lessons in local SQLite FTS5 for millisecond recall—zero copy-pasting context into new chats. | `session_memory.py`, `state_manager.py`, `agy-gatekeeper memory search` |
-| **3. 🎯 Smart Model Routing & Multi-Agent Orchestration Guard** | `<5ms` hot-path model tier calibration keeps simple edits on fast lightweight models while promoting multi-bug / screenshot-heavy debugging to stronger reasoning models; guides when to stay single-agent vs. spawning subagents or offloading heavy reads. | `model_calibration_gate.py`, `model_orchestrator.py`, `harness_router.py`, `subagent_manager.py` |
-| **4. 🚢 Multi-Project Fleet Governance & Zero-Coupling Plugin Bus** | Manage 5–20+ AI workspaces from one single source of truth: read-only `fleet-audit` drift checks, thin-stub `manage.py` delegation, cross-project typed enclave event bus, and PEP 621 `entry_points` plugin/template injection. | `fleet_patrol.py`, `runtime_manage.py`, `enclave_watcher.py`, `plugin_contract.py`, `fleet-audit` |
-| **5. 🔒 Verify-Before-Commit Safety Lock, Atomic Snapshots & Real Testing** | Deterministic `checkpoint` runs tests before committing explicitly listed files, blocks secrets, and **never** auto-pushes. Backed by cross-process `file_lock`, instant atomic snapshots, impact-analyzed testing (TTIA), AST silent-exception scanning, and agent trajectory DAG evaluation. | `git_governor.py`, `snapshot_manager.py`, `file_lock.py`, `anti_hypocrisy.py`, `test_impact_analyzer.py`, `trajectory_evaluator.py` |
-| **6. 🔍 Fork Scout & Safe Open-Source Sync** | Inspect any community fork branch with AST symbol-level diffs, hardcoded personal-path detection, and isolated `git worktree` sandboxes so you can adopt good ideas cleanly. | `fork_scout.py`, `opensource_sync.py`, `fork-inspect` |
-
-> **Who is this for?** If you only ask AI for quick 30-line snippets, you don't need this. Once you use AI agents to maintain real codebases, run multi-window/long sessions, or govern multiple projects at once, AGY Core is your **runtime OS and physical seatbelt**.
+- **🤖 Automatic Background Guard (Install Once, Always On)**: Connect global lifecycle hooks once (`setup --install-hooks` + `hook-release`). From then on, as you chat normally with your AI agent, AGY Core **automatically** restores unfinished tasks in new chats, suggests the right model tier, stops infinite retry loops, prevents context bloat, and blocks accidental writes to other projects—without you typing a single command.
+- **🧰 Standalone CLI Toolkit (Any IDE, Any Python 3.9+ Repo)**: Run deterministic commands on demand whenever you want—verify tests before committing (`checkpoint`), search past chat decisions in milliseconds (`memory search`), scan hidden `except: pass` bugs (`audit-code`), audit multiple repos (`fleet-audit`), or inspect community forks (`fork-inspect`).
 
 ---
 
-## ⚡ 30-Second Quick Start (Beginner-Friendly, Any Python Project)
+## 🚀 6 Core Capabilities in Plain English
 
-No specific IDE required. If you have Python 3.9+, try it on any existing repository right now:
+| Capability | What Problem It Solves for You |
+| :--- | :--- |
+| **1. 🛡️ Automatic Lifecycle Guard & Token Breaker** | Watches every stage of an AI session automatically. Stops infinite error loops after 4 retries, warns before huge files blow up your context window, caps always-on rules at **12KB**, and isolates cross-project writes. Runs from isolated release snapshots—even if you break dev code, your IDE never crashes. |
+| **2. 🧠 Never Lose Context Across Chats** | Open a fresh chat window and your AI immediately sees where the last window left off (`STATE.md`). Past decisions and bug fixes are indexed in a local SQLite database so you can search them in milliseconds instead of re-explaining everything. |
+| **3. 🎯 Right-Sized Model Suggestions** | Automatically tells you when a quick edit only needs a fast, cheap model—and when multi-bug or screenshot-heavy debugging warrants upgrading to a stronger reasoning model. Stop wasting quota on trivial edits. |
+| **4. 🚢 Multi-Project Fleet Management & Plugins** | Maintain 5–20+ AI repositories without chaos: run one command to audit alignment and template drift across all repos, keep child projects ultra-thin, and extend with private or community plugins with zero core code coupling. |
+| **5. 🔒 Verify-Before-Commit Lock & Instant Rollback** | `checkpoint` runs your tests first, blocks secrets/untested code, commits **only** the files you specify, and **never** auto-pushes. Paired with atomic snapshots for 1-second rollback, AST silent-error scanning, and cross-process file locks for multi-window safety. |
+| **6. 🔍 Safe Community Fork Inspector** | Before merging someone's fork, get an instant symbol-level summary of what changed, flag any hardcoded personal paths, and test-run their branch in an isolated sandbox. |
+
+---
+
+## 👀 What It Looks Like in Real Life
+
+### 1. Open a New Chat → Instant Context Handoff & Model Hint *(Automatic)*
+No more copy-pasting "Here is what we were doing yesterday":
+```text
+🎯 [Session Restored] <MyApp> | Focus: Auth token refresh refactor | Gate: 🟢 PASS
+📝 [In-Flight Relay] Unfinished task carried over from previous chat: fix edge-case retry on 401
+💡 [Model Hint] Quick wording edit detected → lightweight model is sufficient (save quota).
+```
+
+### 2. AI Stuck in a Retry Loop → Stopped Automatically *(Automatic)*
+Instead of burning thousands of tokens repeating the same failing command:
+```json
+{
+  "decision": "deny",
+  "reason": "Detected 4 consecutive identical failures. Circuit breaker triggered—inspect root cause or switch approach."
+}
+```
+
+### 3. Safe Verify-Before-Commit & Millisecond Memory Search *(On-Demand CLI)*
+```bash
+$ agy-gatekeeper checkpoint --file src/auth.py -m "fix(auth): handle 401 refresh race"
+🟢 [Checkpoint Saved] main @ ab739e1 | fix(auth): handle 401 refresh race (1 file, tests passed, never auto-pushed)
+
+$ agy-gatekeeper memory search "401 refresh"
+[2026-12-23] Decision: Keep retry cap at 1 attempt in auth middleware (session 09c792c4)
+```
+
+---
+
+## ⚡ 30-Second Quick Start
 
 ```bash
-# 1. Install (zero third-party runtime dependencies)
+# 1. Install (Python >= 3.9, zero third-party runtime dependencies)
 pip install git+https://github.com/mistriver-lab/agy-core.git
 
-# 2. Initialize guardrails, baseline snapshot, and health check in any repo
+# 2. Try standalone CLI mode in any existing project
 cd your-project
 agy-gatekeeper setup --dir .
-
-# 3. Try the everyday commands: recall memory, verify-then-commit, scan silent failures
-agy-gatekeeper memory search "hook"
-agy-gatekeeper checkpoint --file README.md -m "docs: update readme"
 agy-gatekeeper audit-code
+
+# 3. (Optional) Enable automatic background hooks for your AI client
+agy-gatekeeper setup --install-hooks
+agy-gatekeeper hook-release
 ```
 
 ---
 
 ## ✨ What's New in v0.5.0
 
-- **🧠 Cross-Session Task Relay & SQLite FTS5 Cold Recall (`session_memory.py`)**: Automatic unfinished-task handoff across sessions plus millisecond local search via `agy-gatekeeper memory search <query>`.
-- **🔒 Verify-Before-Commit Safety Gate (`agy-gatekeeper checkpoint`)**: Runs tests before committing explicitly staged files, physically blocks sensitive files, and **never** auto-pushes.
-- **🛡️ Per-Project Hook Policies & Token Bloat Protection (`global_hook_engine.py`, `bloat_guard.py`)**: Override hooks per repo via `.agents/hook_policy.json`, enforce a **12KB** combined global + project rule budget, and surface soft alerts on repeated large-file reads.
-- **🎯 Smart Model Tiering (`model_orchestrator.py`, `model_calibration_gate.py`)**: Right-sizes model suggestions for lightweight edits vs. multi-bug / screenshot-heavy debugging.
-- **🔧 Reliability & Zero Silent Swallows**: Fixed `audit-spec` CLI import with regression coverage and cleared all AST silent exception swallows (`audit-code`: **0 violations**).
+- **🧠 Cross-Session Task Relay & SQLite FTS5 Search**: Automatic unfinished-task handoff across chats + instant `agy-gatekeeper memory search <query>`.
+- **🔒 Verify-Before-Commit Safety Gate (`checkpoint`)**: Runs tests before committing explicitly listed files, blocks sensitive files, and **never** auto-pushes.
+- **🛡️ Per-Project Hook Policies & 12KB Bloat Cap**: Customize hooks per repo via `.agents/hook_policy.json`, enforce a **12KB** combined global + project rule budget, and alert on repeated large-file reads.
+- **🎯 Smarter Model Routing**: Better promotion of multi-bug / screenshot-heavy prompts and cleaner model catalog alignment.
+- **🔧 Reliability**: Fixed `audit-spec` CLI import with regression tests and cleared all AST silent exception swallows (`audit-code`: **0 violations**).
 
 See [CHANGELOG.md](CHANGELOG.md) for `v0.4.0`, `v0.3.0`, and earlier milestones.
 
 ---
 
-## 🏛️ Architecture & Plugin Topology
+## ⌨️ CLI Quick Reference
+
+| Command | What It Does |
+| :--- | :--- |
+| `agy-gatekeeper setup --dir .` | Initialize baseline snapshot & health scan in any repo |
+| `agy-gatekeeper setup --install-hooks` | Wire up automatic 5-stage background hooks (backs up existing config) |
+| `agy-gatekeeper hook-release` / `hook-rollback` | Atomically publish or 1-second roll back background hooks |
+| `agy-gatekeeper checkpoint --file <f> -m "<msg>"` | Verify tests, block secrets, and safely commit specified files |
+| `agy-gatekeeper memory search <query>` | Search past session decisions & lessons in local SQLite |
+| `agy-gatekeeper audit-code` | Catch hidden `except: pass` silent failures via Python AST |
+| `agy-gatekeeper verify --if-changed` | Run targeted real tests on modified files |
+| `agy-gatekeeper fleet-audit --json` | Read-only alignment & template drift audit across multiple repos |
+| `agy-gatekeeper fork-inspect main <branch>` | AST symbol diff & hardcoded-path scanner for community forks |
+
+---
+
+## 🏛️ Architecture & Internals (For Power Users & Contributors)
+
+```mermaid
+flowchart LR
+    S["SessionStart<br/>Restore STATE.md & task relay"] --> PI["PreInvocation<br/>Model tier & context budget"]
+    PI --> PT["PreToolUse<br/>Write isolation, loop & bloat guard"]
+    PT --> PO["PostInvocation<br/>Trajectory audit & memory sync"]
+    PO --> ST["Stop<br/>Regression gate & title calibration"]
+```
+
+<details>
+<summary><b>Click to expand: Layered Architecture, Core Modules & Plugin Injection</b></summary>
 
 ```mermaid
 flowchart TB
@@ -81,67 +141,33 @@ flowchart TB
 
     subgraph Core["agy-core (MIT Single Source of Truth · Zero Runtime Deps)"]
         G["Gatekeeper CLI & Governance<br/>setup / memory / checkpoint / verify / ship / fleet-audit / fork-inspect"]
-        H["5-Stage Fail-Open Hook Kernel<br/>Write Isolation · Token Guard · Model Calibration · Loop Breaker"]
-        R["Runtime OS Primitives<br/>file_lock · atomic_fs · snapshots · SQLite FTS5 memory · Enclave Bus"]
+        H["5-Stage Fail-Open Hook Kernel<br/>global_hook_engine.py · agy_hook_shim.py · context_budget.py · bloat_guard.py"]
+        R["Runtime OS Primitives<br/>file_lock.py · atomic_fs.py · snapshot_manager.py · session_memory.py · enclave_watcher.py"]
     end
 
     subgraph Plugins["External Private / Community Plugins (PEP 621 entry_points)"]
-        P1["agy_core.plugins<br/>Custom CLI Subcommands"]
-        P2["agy_core.templates<br/>Domain Project Templates"]
+        P1["agy_core.plugins (Custom CLI Subcommands)"]
+        P2["agy_core.templates (Domain Project Templates)"]
     end
 
     A1 & A2 -->|thin-stub / CLI| Core
     Plugins -->|importlib.metadata| Core
 ```
 
-### 5-Stage Fail-Open Lifecycle Hook Pipeline
-```mermaid
-flowchart LR
-    S["SessionStart<br/>Hydrate STATE.md & task relay"] --> PI["PreInvocation<br/>Model tier & context budget check"]
-    PI --> PT["PreToolUse<br/>Write isolation, loop & bloat guard"]
-    PT --> PO["PostInvocation<br/>Trajectory audit & memory sync"]
-    PO --> ST["Stop<br/>Regression gate & title calibration"]
-```
-
----
-
-## ⌨️ CLI Quick Reference
-
-| Command | Purpose |
-| :--- | :--- |
-| `agy-gatekeeper setup --dir .` | Onboard any project with baseline snapshot & health scan |
-| `agy-gatekeeper memory search <query>` | Instant local SQLite FTS5 search across past sessions |
-| `agy-gatekeeper checkpoint --file <f> -m "<msg>"` | Verify-then-commit gate (blocks secrets, never auto-pushes) |
-| `agy-gatekeeper hook-release / hook-rollback` | Atomically publish or roll back global hook runtime |
-| `agy-gatekeeper fleet-audit --json` | Read-only multi-project alignment & template drift audit |
-| `agy-gatekeeper verify --if-changed` | Run impact-analyzed real tests on modified code |
-| `agy-gatekeeper audit-code` | Catch silent `except: pass` via Python AST |
-| `agy-gatekeeper ship [--dry-run]` | 3-stage fail-fast release (`audit-code → verify → hook-release`) |
-| `agy-gatekeeper fork-inspect main <branch>` | AST symbol diff & hardcoded-path scanner for forks |
-
----
-
-## 🛠️ Developer Setup, Plugins & Escape Hatches
-
-```bash
-git clone https://github.com/mistriver-lab/agy-core.git
-cd agy-core
-pip install -e ".[dev]"
-pytest -m "not slow and not real_bus" -q
-```
-
-- **Install & Atomically Publish Global Hooks**:
+- **Local Development**:
   ```bash
-  python -m agy_builder.gatekeeper setup --install-hooks
-  python -m agy_builder.gatekeeper hook-release
-  python -m agy_builder.gatekeeper hook-status
+  git clone https://github.com/mistriver-lab/agy-core.git
+  cd agy-core && pip install -e ".[dev]"
+  pytest -m "not slow and not real_bus" -q
   ```
-- **Zero-Coupling Plugin Injection (`pyproject.toml`)**: Expose CLI modules under `[project.entry-points."agy_core.plugins"]` (`register_subparsers` + `dispatch`) and custom templates under `[project.entry-points."agy_core.templates"]`.
-- **Per-Project Hook Overrides**: Drop a `.agents/hook_policy.json` in any repo to customize hook behavior without touching global config.
+- **Zero-Coupling Plugins (`pyproject.toml`)**: Expose CLI modules under `[project.entry-points."agy_core.plugins"]` (`register_subparsers` + `dispatch`) and templates under `[project.entry-points."agy_core.templates"]`.
+- **Per-Project Overrides**: Add `.agents/hook_policy.json` in any repo to override hook rules locally.
 - **Escape Hatches**:
-  - Roll back global hooks in 1 second: `python -m agy_builder.gatekeeper hook-rollback`
-  - Inspect hook shim diagnostics: `~/.gemini/antigravity/logs/hook_failures.log`
-  - Bypass local Git pre-commit checks for WIP commits: `git commit -m "WIP" --no-verify`
+  - 1-second hook rollback: `python -m agy_builder.gatekeeper hook-rollback`
+  - Diagnostic logs: `~/.gemini/antigravity/logs/hook_failures.log`
+  - Bypass Git pre-commit for WIP: `git commit -m "WIP" --no-verify`
+
+</details>
 
 ---
 
@@ -160,9 +186,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## ❓ FAQ
 
-- **IDE-agnostic?** Yes. CLI commands (`setup`, `memory search`, `checkpoint`, `verify`, `audit-code`, `fleet-audit`, `fork-inspect`), snapshots, and Git hooks work on any Python 3.9+ repo regardless of editor. Lifecycle hooks speak standard `stdin/stdout` JSON for Antigravity 2.0+ and compatible hosts.
-- **Any telemetry or network calls?** None. 100% local, zero runtime dependencies. See [SECURITY.md](SECURITY.md).
-- **Clean uninstall?** Run `pip uninstall agy-core` and (if global hooks were installed) restore `~/.gemini/antigravity/hooks.json.bak`.
+- **Do I have to use Antigravity IDE?** No. All CLI tools (`setup`, `checkpoint`, `memory search`, `audit-code`, `verify`, `fleet-audit`, `fork-inspect`), atomic snapshots, and Git hooks work on any Python 3.9+ repo in any editor. The 5-stage background hooks speak standard `stdin/stdout` JSON for Antigravity 2.0+ and compatible hosts.
+- **Does it send my code or telemetry anywhere?** Never. 100% local, zero third-party dependencies, zero network calls. See [SECURITY.md](SECURITY.md).
+- **How do I cleanly uninstall?** Run `pip uninstall agy-core` and (if you enabled global hooks) restore `~/.gemini/antigravity/hooks.json.bak`.
 
 ---
 
