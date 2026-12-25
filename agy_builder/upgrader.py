@@ -1287,7 +1287,7 @@ trigger: always_on
             for sd in sorted(skills_dir.iterdir()):
                 if not sd.is_dir() or sd.name not in UNMODIFIED_LEGACY_SKILL_MD5:
                     continue
-                is_empty_shell = not any(fp.is_file() for fp in sd.rglob("*"))
+                is_empty_shell = not any(os.path.isfile(fp) for fp in sd.rglob("*"))
                 if is_empty_shell or compute_skill_dir_md5(sd) == UNMODIFIED_LEGACY_SKILL_MD5[sd.name]:
                     to_remove.append(sd.name)
                 else:

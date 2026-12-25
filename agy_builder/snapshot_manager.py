@@ -621,7 +621,7 @@ class SnapshotManager:
             for item in snapshots_dir.iterdir():
                 if item.is_dir():
                     meta_file = None
-                    if (item / "meta.json").exists():
+                    if os.path.exists(item / "meta.json"):
                         meta_file = item / "meta.json"
                     elif (item / "snapshot_meta.json").exists():
                         meta_file = item / "snapshot_meta.json"

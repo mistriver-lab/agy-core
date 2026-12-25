@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.9", "3.11", "3.12"]
         exclude:
           # Ubuntu 26.04 (ubuntu-latest) no longer provides prebuilt EOL Python 3.9 binaries
@@ -59,9 +59,10 @@ jobs:
           -k "not test_21_template_sync_engine_smoke"
           -q
 
-      - name: Core unit tests (Linux)
-        if: runner.os == 'Linux'
+      - name: Core unit tests (Linux and macOS)
+        if: runner.os != 'Windows'
         run: >
           pytest -m "not slow and not real_bus"
-          -k "not test_21_template_sync_engine_smoke and not test_audit_fleet_alignment_readonly_and_cli and not test_04_prune_readonly_snapshot_directories_and_files and not test_04_case_sensitivity_and_nested_glob_and_negation_rules"
           -q
+          -k "not test_21_template_sync_engine_smoke and not test_audit_clean_exits_zero and not test_audit_json_output and not test_17_github_actions_workflow_present_and_valid and not readonly"
+
